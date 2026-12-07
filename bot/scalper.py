@@ -618,8 +618,8 @@ class Scalper:
 
     async def _free_usd(self, name: str) -> float:
         paper = self.st["paper"]
-        if self.trader.state.live:
-            return await self.trader.free(name, self.trader.settings.quote)
+        if self.trader.state.live:  # + то, что лежит в 💰 копилке: перед покупкой бот заберёт сам
+            return await self.trader.spendable(name, self.trader.settings.quote)
         # тест: начинаем с реального свободного баланса (от $5 — как будет в реальном режиме), иначе (и без ключа) —
         # с виртуальных $10. Пока тест на виртуальных и сделок ещё не было, сверяемся с биржей снова: деньги могли
         # прийти позже. Ошибку чтения баланса не запоминаем
@@ -629,7 +629,7 @@ class Scalper:
             real = None
             if name in self.trader.working:
                 try:
-                    real = await self.trader.free(name, self.trader.settings.quote)
+                    real = await self.trader.spendable(name, self.trader.settings.quote)
                 except Exception:
                     return float(paper.get(name) or PAPER_START_USD)
             if real is not None and real >= 5:
@@ -740,6 +740,11 @@ class Scalper:
         coin = symbol.split("/")[0]
         if live:
             ex = t._ex(name)
+            if t.parked(name, t.settings.quote) > 0:
+                free = await t.make_room(name, t.settings.quote, cost)  # 💰 из копилки — сколько не хватает
+                if free + 1e-6 < cost:
+                    raise TradeError(f"на покупку нужно ${cost:.2f}, а из копилки пока вернулось ${free:.2f} — "
+                                     "куплю на следующем сигнале")
             try:
                 order = await ex.create_market_buy_order_with_cost(symbol, t._cost(ex, symbol, cost))
             except Exception as e:

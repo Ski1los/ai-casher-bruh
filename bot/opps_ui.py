@@ -87,7 +87,8 @@ def main_text(b: ArbitrageBot, snap: dict) -> str:
     stable = [r for r in snap["earn"] if r["coin"] in ("USDT", "USDC")]
     if stable:
         best = max(stable, key=lambda r: r["apr"])
-        lines += ["", f"💰 <b>Проценты:</b> {best['coin']} — до {best['apr']:.2f}% годовых в Bybit Earn"]
+        lines += ["", f"💰 <b>Проценты:</b> {best['coin']} — до {best['apr']:.2f}% годовых в Bybit Earn. Бот может сам "
+                      "держать там свободные USDT и забирать перед сделкой: /savings"]
     if snap["listings"]:
         lines += ["", f"🆕 <b>Новые листинги:</b> {len(snap['listings'])} (подробно — кнопка)"]
     if snap["news"]:

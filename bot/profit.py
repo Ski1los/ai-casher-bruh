@@ -57,7 +57,11 @@ ROUTES = {
     "pilot": ("🤖 Автопилот на Bybit/BingX", "/autopilot", 5.0, "cex"),
     "meme": ("💸 Мемкоины ботом (Phantom)", "/meme", 3.0, "sol"),
     "tri": ("🔺 Треугольники", "/trade", 15.0, "cex"),
+    "spread": ("⚖️ Спред между биржами", "/spread", 10.0, "cex"),
+    "news": ("📰 Сделки по новостям", "/newstrade", 5.0, "cex"),
 }
+# Страж следит за этими способами с НАСТОЯЩИМИ деньгами: id результатов → способ
+GUARDED = (("pilot_real", "pilot"), ("meme_real", "meme"), ("spread_real", "spread"), ("news_real", "news"))
 
 
 # ---------------------------------------------------------------------------
@@ -231,6 +235,40 @@ def collect(b, now: float | None = None) -> list[dict]:
                                rets, first, now, None, 0.2, 10, bool(p.st["on"]),
                                "бумажные сделки по кандидатам GMGN и DexScreener"))
 
+    def spread_runs(live: bool):
+        sp = getattr(b, "spread", None)
+        if sp is None:
+            return
+        runs = [r for r in sp.st["runs"] if r.get("stage") == "done" and r.get("pnl") is not None
+                and float(r.get("spent") or 0) > 0 and (r.get("mode") == "live") == live]
+        if not runs and not (live and sp.live and sp.st["on"]):
+            return
+        rets = [float(r["pnl"]) / float(r["spent"]) * 100 for r in runs]
+        first = runs[0].get("closed") if runs else None
+        if live:
+            out.append(_engine("spread_real", "⚖️", "Спред между биржами — настоящие деньги", "real", "cex", "/spread",
+                               rets, first, now, "spread", 1.0, 6, bool(sp.st["on"] and sp.live)))
+        else:
+            out.append(_engine("spread_test", "⚖️", "Спред между биржами — тест на бумаге", "demo", "cex", "/spread",
+                               rets, first, now, "spread", 1.0, 6, bool(sp.st["on"] and not sp.live),
+                               "бумага учитывает комиссии, стакан и время перевода, но не очередь сети"))
+
+    def news_trades(live: bool):
+        nt = getattr(b, "newstrade", None)
+        if nt is None:
+            return
+        closed = [c for c in nt.st.get("closed") or [] if c.get("pct") is not None and bool(c.get("live")) == live]
+        if not closed and not (live and nt.st.get("real")):
+            return
+        rets = [float(c["pct"]) for c in closed]
+        first = closed[0].get("closed") if closed else None
+        if live:
+            out.append(_engine("news_real", "📰", "Сделки по новостям — настоящие деньги", "real", "cex", "/newstrade",
+                               rets, first, now, "news", 1.0, 6, bool(nt.st.get("real"))))
+        else:
+            out.append(_engine("news_demo", "📰", "Сделки по новостям — демо", "demo", "cex", "/newstrade", rets, first,
+                               now, "news", 1.0, 6, bool(nt.st.get("on", True))))
+
     def mirror():
         mr = b.mentors.live.mirror.st
         bk = mr["books"].get("smart") or {}
@@ -241,14 +279,20 @@ def collect(b, now: float | None = None) -> list[dict]:
 
     for name, fn in (("автопилот", pilot_real), ("тест", pilot_test), ("лаборатория", lab), ("копитрейдинг", copy),
                      ("мемы демо", meme_demo), ("мемы", meme_real), ("тренировка", train), ("арбитраж", arb),
-                     ("пульс", pulse), ("повтор стримеров", mirror)):
+                     ("пульс", pulse), ("повтор стримеров", mirror),
+                     ("спред", lambda: spread_runs(True)), ("спред тест", lambda: spread_runs(False)),
+                     ("новости", lambda: news_trades(True)), ("новости демо", lambda: news_trades(False))):
         _part(fn, name)
     out.sort(key=lambda e: (ORDER[e["verdict"]], -e["day_pct"], -e["n"]))
     return out
 
 
 def earn_apr(b) -> tuple[float, str]:
-    """Лучший процент Bybit Earn на стейблкоин (без риска цены) из последнего снимка /earn."""
+    """Процент Bybit Earn на стейблкоин (без риска цены): из 💰 копилки, если она уже знает продукт, иначе — из /earn."""
+    sv = getattr(b, "savings", None)
+    prod = (sv.st.get("product") or {}) if sv is not None else {}
+    if prod.get("apr"):
+        return float(prod["apr"]), "USDT"
     snap = getattr(b, "opps_last", None) or {}
     rows = [r for r in snap.get("earn") or [] if r.get("coin") in ("USDT", "USDC")]
     if not rows:
@@ -310,7 +354,7 @@ def plan(engines: list[dict], amount: float, apr: float = 0.0) -> dict:
                      "day_pct": e["day_pct"], "day_pct_low": e["day_pct_low"]})
         left -= usd
     if left > 0.009:
-        rows.append({"route": "earn", "title": "💰 Bybit Earn (проценты за хранение USDT)", "cmd": "/earn",
+        rows.append({"route": "earn", "title": "💰 Копилка Bybit Earn (проценты на свободные USDT)", "cmd": "/savings",
                      "usd": round(left, 2), "verdict": "earn", "day_pct": apr / 365, "day_pct_low": apr / 365,
                      "why": (f"{apr:.1f}% годовых без риска цены" if apr else "проценты без риска цены")
                      + ("" if rows else " — пока ничего не доказало плюс, деньги ждут здесь")
@@ -405,7 +449,7 @@ class ProfitCenter:
         st = self.st
         events = []
         by_id = {e["id"]: e for e in engines}
-        for eid, route in (("pilot_real", "pilot"), ("meme_real", "meme")):
+        for eid, route in GUARDED:
             e = by_id.get(eid)
             if not e:
                 continue
@@ -441,6 +485,13 @@ class ProfitCenter:
     def _real_rets(self, eid: str) -> list[float]:
         if eid == "pilot_real":
             return _scalp_trades(self.b, True)[0]
+        if eid == "spread_real":
+            return [float(r["pnl"]) / float(r["spent"]) * 100 for r in self.b.spread.st["runs"]
+                    if r.get("stage") == "done" and r.get("mode") == "live" and r.get("pnl") is not None
+                    and float(r.get("spent") or 0) > 0]
+        if eid == "news_real":
+            return [float(c["pct"]) for c in self.b.newstrade.st.get("closed") or []
+                    if c.get("live") and c.get("pct") is not None]
         return [c["pct"] for c in self.b.meme.st.get("closed") or [] if c.get("pnl_usd") is not None]
 
     def _pause(self, route: str, now: float) -> None:
@@ -452,6 +503,10 @@ class ProfitCenter:
                 sc.setdefault("pause_why", {})[name] = "Страж прибыли: автопилот доказанно теряет — пауза новых покупок"
         elif route == "meme":
             self.b.meme.st["paused_until"] = max(float(self.b.meme.st.get("paused_until") or 0), until)
+        elif route == "spread":
+            self.b.spread.st["paused_until"] = max(float(self.b.spread.st.get("paused_until") or 0), until)
+        elif route == "news":
+            self.b.newstrade.st["paused_until"] = max(float(self.b.newstrade.st.get("paused_until") or 0), until)
 
     def resume(self, route: str, now: float | None = None) -> str:
         now = time.time() if now is None else now
@@ -463,6 +518,10 @@ class ProfitCenter:
             sc.get("pause_why", {}).clear()
         elif route == "meme":
             self.b.meme.st["paused_until"] = 0.0
+        elif route == "spread":
+            self.b.spread.st["paused_until"] = 0.0
+        elif route == "news":
+            self.b.newstrade.st["paused_until"] = 0.0
         if mark:
             mark["until"] = now  # «n» остаётся: снова сработает только после новых сделок
         self._changed()
@@ -487,6 +546,7 @@ class ProfitCenter:
         return {"engines": engines, "plan": p, "amounts": list(PLAN_AMOUNTS), "guard": bool(self.st["guard"]),
                 "paused": paused, "muted": dict(self.st["muted"]), "earn_apr": apr, "earn_coin": coin,
                 "scale": scale_hint(engines), "events": list(reversed(self.st["events"][-6:])),
+                "savings": self.b.savings.status_dict() if getattr(self.b, "savings", None) is not None else None,
                 "verdicts": {k: {"icon": v[0], "text": v[1]} for k, v in VERDICTS.items()}}
 
     def ai_context(self) -> dict:
@@ -526,6 +586,12 @@ class ProfitCenter:
         else:
             lines.append("Доказанного плюса пока нет, поэтому прогноз роста не рисую. Сейчас главный «профит» — "
                          "не терять: деньги ждут, бот учится на демо. Как только что-то докажет плюс — напишу.")
+        sv = getattr(self.b, "savings", None)
+        sv_line = sv.short_line() if sv is not None else ""
+        if sv_line:
+            lines.append(sv_line + " — /savings")
+        elif sv is not None:
+            lines.append("💡 Свободные USDT на Bybit могут лежать под проценты и сами возвращаться перед сделкой: /savings")
         if d["scale"]:
             lines.append("\n" + d["scale"])
         g = "🛡 Страж прибыли: <b>вкл</b> — ставит на паузу то, что доказанно теряет" if d["guard"] else \

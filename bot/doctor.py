@@ -398,6 +398,20 @@ def _automat_checks(b: ArbitrageBot, now: float) -> list[Check]:
                                  + f" · демо-счёт ${ntr.equity():.2f}, сделок {n}, в плюс {w}, открыто {len(st['open'])}"))
         except Exception as e:
             log.debug("doctor: торговля по новостям: %s", e)
+    sv = getattr(b, "savings", None)
+    if sv is not None and "bybit" in b.trader.creds:
+        try:
+            d = sv.status_dict()
+            if not d["on"]:
+                out.append(Check("Торговля", "💰 Копилка", "info",
+                                 "выключена: свободные USDT на Bybit лежат без процентов. Включить: /savings"))
+            else:
+                why = d["problem"] or d["error"]
+                out.append(Check("Торговля", "💰 Копилка", "warn" if why else "ok",
+                                 why or (f"${d['staked']:.2f} под {float(d['apr'] or 0):.2f}% годовых, заработано "
+                                         f"${d['earned']:.4f}. Перед покупкой бот забирает сам")))
+        except Exception as e:
+            log.debug("doctor: копилка: %s", e)
     gmgn = getattr(b, "gmgn", None)
     if gmgn is not None:
         g = gmgn.status()

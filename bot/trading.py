@@ -378,6 +378,7 @@ class Trader:
         self.funding_cache: dict[str, tuple[float, float]] = {}  # биржа -> (когда, $ в стейблах на Funding)
         self.accounts_cache: dict[str, tuple[float, dict[str, float]]] = {}  # биржа -> (когда, {счёт: $})
         self.balance_cache: dict[str, tuple[float, list]] = {}
+        self.savings = None  # 💰 копилка Bybit Earn (bot/savings.py): ставит бот, если она есть
         self._lock = asyncio.Lock()  # одна операция с деньгами за раз
         for name, cred in self.creds.items():
             self._apply_creds(name, cred)
@@ -561,6 +562,24 @@ class Trader:
         bal = await self._fetch_balance(name)
         return float((bal.get("free") or {}).get(ccy) or 0)
 
+    def parked(self, name: str, ccy: str) -> float:
+        """Сколько этих денег лежит в 💰 копилке Bybit Earn (bot/savings.py) — их бот заберёт перед покупкой."""
+        sv = self.savings
+        try:
+            return float(sv.parked(name, ccy)) if sv is not None else 0.0
+        except Exception:
+            return 0.0
+
+    async def spendable(self, name: str, ccy: str) -> float:
+        """Сколько можно потратить: свободное на торговом счёте + то, что лежит в копилке."""
+        return await self.free(name, ccy) + self.parked(name, ccy)
+
+    async def make_room(self, name: str, ccy: str, need: float) -> float:
+        """Перед покупкой/выводом: не хватает на торговом счёте — забрать недостающее из копилки. → свободно."""
+        if self.savings is None or self.parked(name, ccy) <= 0:
+            return await self.free(name, ccy)
+        return await self.savings.make_room(name, ccy, need)
+
     def min_start_usd(self, name: str) -> float:
         """Сколько USDT нужно на торговом счёте, чтобы цикл из трёх шагов прошёл минимальный ордер биржи.
 
@@ -735,6 +754,10 @@ class Trader:
                 coins = [{"coin": c, "free": f, "total": t, "usd": u} for c, f, t, u in res]
                 item["coins"] = coins
                 item["total_usd"] = sum(c["usd"] or 0 for c in coins)
+                parked = self.parked(name, self.settings.quote)
+                if parked > 0:  # 💰 копилка Bybit Earn — те же деньги, просто под проценты
+                    coins.append({"coin": f"{self.settings.quote} 💰копилка", "free": 0.0, "total": parked, "usd": parked})
+                    item["total_usd"] += parked
                 total += item["total_usd"]
                 try:
                     elsewhere = await self.other_accounts(name)
@@ -810,7 +833,7 @@ class Trader:
         warnings: list[str] = []
 
         if side == "buy":
-            available = float(free.get(quote) or 0)
+            available = float(free.get(quote) or 0) + self.parked(name, quote)  # 💰 копилку заберём перед покупкой
             cost = parse_amount(amount_spec, min(available, self.settings.max_trade_usd))
             self._check_funds(name, cost, available, quote, warnings)
             self._check_limits(cost, True, source)
@@ -864,7 +887,7 @@ class Trader:
         min_amount, min_cost = self._limits(m)
         warnings = []
         if side == "buy":
-            available = float(free.get(quote) or 0)
+            available = float(free.get(quote) or 0) + self.parked(name, quote)  # 💰 + копилка
             cost = parse_amount(amount_spec, min(available, self.settings.max_trade_usd))
             self._check_funds(name, cost, available, quote, warnings)
             self._check_limits(cost, True, source)
@@ -954,6 +977,8 @@ class Trader:
                                   plan.usd_value, source=plan.source, note="тест: ордер не отправлялся")
                 self._record(rec)
                 return rec
+            if plan.side == "buy":  # не хватает на торговом счёте — сначала забираем из 💰 копилки
+                await self.make_room(plan.exchange, plan.spent_ccy, plan.spent)
             try:
                 if plan.type == "limit":
                     amount = plan.spent / plan.price if plan.side == "buy" else plan.spent
@@ -1135,7 +1160,7 @@ class Trader:
         async with self._lock:
             if self.state.live:
                 ex = self._ex(name)
-                free = await self.free(name, start)
+                free = await self.spendable(name, start)
             else:  # 🧪 тест: ключ не обязателен — баланс читаем, если можем, иначе считаем на лимите сделки
                 ex = None
                 try:
@@ -1187,6 +1212,12 @@ class Trader:
                                          note="тест: ордера не отправлялись"))
                 return res
 
+            if self.parked(name, start) > 0:
+                free_now = await self.make_room(name, start, amount)  # 💰 забираем из копилки недостающее
+                if free_now + 1e-9 < amount:
+                    res.reason, res.code = (f"из копилки вернулось меньше, чем нужно (свободно {free_now:.2f} {start})",
+                                            "no_balance")
+                    return res
             holding_ccy, holding = start, amount
             try:
                 for i, leg in enumerate(opp.legs):
@@ -1349,7 +1380,7 @@ class Trader:
             if cached and now - cached[0] < FREE_CACHE_SEC:
                 return
             try:
-                self.free_cache[name] = (now, await self.free(name, quote))
+                self.free_cache[name] = (now, await self.spendable(name, quote))
             except Exception as e:
                 log.info("Баланс %s для автоторговли: %s", name, e)
 

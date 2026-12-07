@@ -163,6 +163,8 @@ class NewsTrader:
         t._roll_day()
         if t.state.day_pnl_usd <= -self.b.settings.daily_loss_usd:
             return f"дневной убыток достиг лимита ${self.b.settings.daily_loss_usd:g}"
+        if float(self.st.get("paused_until") or 0) > time.time():
+            return "🛡 Страж прибыли: настоящие сделки по новостям доказанно теряют — пауза 3 дня (снять: /profit)"
         return None
 
     def real_problem(self) -> str | None:
@@ -323,7 +325,7 @@ class NewsTrader:
         fee = self.b.scalper._fee(ex_name, symbol)
         live = (self.live_ready() is None and self.graduated(e["cat"]) and ex_name in t.creds
                 and t.key_status.get(ex_name, "ok") == "ok")
-        free = await t.free(ex_name, self.b.settings.quote) if live else 0.0
+        free = await t.spendable(ex_name, self.b.settings.quote) if live else 0.0
         cost = self._size(live, free)
         min_cost = self.b.scalper._min_cost(ex_name, symbol, plan["ask"])
         if cost < max(1.0, min_cost * 1.05):
@@ -333,6 +335,9 @@ class NewsTrader:
         if live:
             t._check_limits(cost, True, "auto")
             ex = t._ex(ex_name)
+            if t.parked(ex_name, self.b.settings.quote) > 0:  # 💰 недостающее — из копилки
+                if await t.make_room(ex_name, self.b.settings.quote, cost) + 1e-6 < cost:
+                    raise TradeError("деньги из копилки ещё не вернулись — попробую на следующей новости")
             try:
                 order = await ex.create_market_buy_order_with_cost(symbol, t._cost(ex, symbol, cost))
             except Exception as err:
