@@ -398,6 +398,20 @@ def _automat_checks(b: ArbitrageBot, now: float) -> list[Check]:
                                  + f" · демо-счёт ${ntr.equity():.2f}, сделок {n}, в плюс {w}, открыто {len(st['open'])}"))
         except Exception as e:
             log.debug("doctor: торговля по новостям: %s", e)
+    sn = getattr(b, "sniper", None)
+    if sn is not None:
+        try:
+            d = sn.status_dict()
+            if not d["on"]:
+                out.append(Check("Автомат", "🎯 Снайпер мемкоинов", "info", "выключен. Включить: /sniper on"))
+            else:
+                why = sn.real_ready() if d["real"] else None
+                out.append(Check("Автомат", "🎯 Снайпер мемкоинов", "warn" if why else "ok",
+                                 ("реальный режим" + (f", но сейчас демо: {why}" if why else "") if d["real"] else "демо")
+                                 + f" · демо-счёт ${d['equity']:.2f}, сделок {d['trades']}, открыто {d['open']}, "
+                                   f"проверено токенов {d['checked']}"))
+        except Exception as e:
+            log.debug("doctor: снайпер: %s", e)
     sv = getattr(b, "savings", None)
     if sv is not None and "bybit" in b.trader.creds:
         try:

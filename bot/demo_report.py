@@ -239,7 +239,26 @@ def _newstrade(b) -> dict:
                 len(rets), result, why, "/newstrade")
 
 
-PARTS = (_arb, _tri, _pilot, _lab, _spread, _news, _newstrade, _copy, _meme, _train, _mirror, _pulse)
+def _sniper(b) -> dict:
+    sn = b.sniper
+    st = sn.st
+    rets = sn.demo_rets()
+    opened = [p["symbol"] for p in st["open"].values() if not p["live"]]
+    if not st["on"]:
+        why = "снайпер выключен: /sniper on"
+    elif opened:
+        why = "в сделке: " + ", ".join(opened)
+    elif st["skips"]:
+        last = st["skips"][-1]
+        why = f"последний кандидат {last['symbol']} не куплен: {last['why']}"
+    else:
+        why = "ждёт токен из новости или Пульса, прошедший все проверки риска (оценка ≥ 65)"
+    result = (f"демо-счёт ${sn.equity():.2f} · " + _pct_line(rets)) if rets else ""
+    return _row("sniper", "🎯", "Снайпер мемкоинов — новость/сигнал → проверки → сделка", bool(st["on"]), len(rets),
+                result, why, "/sniper")
+
+
+PARTS = (_arb, _tri, _pilot, _lab, _spread, _news, _newstrade, _copy, _meme, _train, _mirror, _pulse, _sniper)
 
 
 def rows(b) -> list[dict]:
@@ -314,6 +333,10 @@ def enable_all(b) -> list[str]:
     if nt is not None and not nt.st["on"]:
         nt.st["on"] = True  # реальный режим не трогаем: включается только вручную (/newstrade real)
         done.append("🤖 торговля по новостям (демо)")
+    sn = getattr(b, "sniper", None)
+    if sn is not None and not sn.st["on"]:
+        sn.st["on"] = True  # реальный режим — только вручную (/sniper real)
+        done.append("🎯 снайпер мемкоинов (демо)")
     if not t.state.live:
         if not t.state.auto and not b.scalper.on:
             b.scalper.turn_on()

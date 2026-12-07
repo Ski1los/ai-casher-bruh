@@ -30,8 +30,8 @@ from aiogram.types import (
 )
 
 from . import (autonomy, copy_ui, council, demo_report, extras_ui, failover, feed, meme_ui, market_ui, mentors_ui, news, news_ui,
-               news_trade, notify, traffic, opps_ui, profit_ui, pulse_ui, savings, spread, trading_ui, transfers,
-               updater, users_ui)
+               news_trade, notify, traffic, opps_ui, profit_ui, pulse_ui, savings, sniper, spread, trading_ui,
+               transfers, updater, users_ui)
 from .copytrade import CopyTrader
 from .memetrade import MemeTrader
 from .mentors import Mentors
@@ -165,7 +165,7 @@ HELP_TEXT = """\
 /profit — 💰 <b>профит</b>: что реально зарабатывает, план денег
 /earn — как заработать сейчас: акции Bybit (Launchpool, аирдропы), проценты, план на $5
 /scalp — состояние автопилота (режим $5) · /lab — лаборатория: проверка стратегий вживую
-/copy — 🐋 копитрейдинг кошельков Solana · /meme — 💸 мемкоины (🧪 демо)
+/copy — 🐋 копитрейдинг Solana · /meme — 💸 мемкоины · /sniper — 🎯 снайпер
 /mentors 🎓 трейдеры · /stream 🎥 эфиры · /scout 🔭 · /train 🏋️ · /pulse ⚡ GMGN/Axiom · /news
 
 <b>Сигналы</b>
@@ -552,6 +552,10 @@ class ArbitrageBot:
         self.news = news.News(self)
         # 🤖 торговля по новостям: новость → токен → проверки → сделка; демо, потом реал (bot/news_trade.py)
         self.newstrade = news_trade.NewsTrader(self)
+        # 🎯 снайпер мемкоинов: новость/сигнал → токен → проверки риска → сделка за секунды (bot/sniper.py);
+        # состояние — в copy.st["sniper"]
+        self.sniper = sniper.Sniper(self)
+        self.pulse.on_picks = self.sniper.offer
         # 💰 копилка: свободные USDT на Bybit — под проценты Earn, перед покупкой бот сам забирает (bot/savings.py);
         # состояние — в copy.st["savings"]
         self.savings = savings.Savings(self)
@@ -564,6 +568,7 @@ class ArbitrageBot:
         def on_panic() -> None:
             panic()
             self.newstrade.on_panic()
+            self.sniper.on_panic()
 
         self.trader.on_panic = on_panic
         self._loops: dict[str, tuple] = {}  # имя → (фабрика корутины, задача): сторож перезапускает упавшие
@@ -872,7 +877,7 @@ class ArbitrageBot:
             "api_keys": keys,
             "useful_commands": ["/doctor", "/why", "/price COIN", "/alert COIN < PRICE", "/phantom", "/dex", "/rug",
                                 "/hot", "/radar", "/council", "/mentors", "/stream", "/train", "/profit", "/pulse",
-                                "/news", "/newstrade"],
+                                "/news", "/newstrade", "/sniper"],
             "memecoin_radar_on": bool(self.radar_chats),
             "ai_council_last": self.council_last,
             "copytrading_solana": self._copy_context(),
@@ -887,7 +892,8 @@ class ArbitrageBot:
         try:
             return {**self.news.context(), "news_trading": {
                 k: v for k, v in self.newstrade.status_dict().items()
-                if k in ("mode", "equity", "demo", "real_totals", "open", "exam", "skips")}}
+                if k in ("mode", "equity", "demo", "real_totals", "open", "exam", "skips")},
+                "memecoin_sniper": self.sniper.status_dict()}
         except Exception as e:
             log.warning("Новости для ИИ: %s", e)
             return {}
@@ -1620,6 +1626,7 @@ class ArbitrageBot:
         spread.register(self)
         savings.register(self)
         news_ui.register(self)
+        sniper.register(self)
         traffic.register(self)
         failover.register(self)
         demo_report.register(self)
@@ -2070,6 +2077,7 @@ class ArbitrageBot:
                     BotCommand(command="earn", description="💡 Как заработать сейчас: акции, проценты"),
                     BotCommand(command="news", description="📰 Новости: влияние на рынок, щит, обучение"),
                     BotCommand(command="newstrade", description="🤖 Торговля по новостям: демо → реал"),
+                    BotCommand(command="sniper", description="🎯 Снайпер мемкоинов: новость → проверки → сделка"),
                     BotCommand(command="traffic", description="📶 Трафик: сколько из бюджета потрачено"),
                     BotCommand(command="host", description="🖥 Где работает бот и запасной хостинг"),
                     BotCommand(command="why", description="🔍 Автоторговля: почему нет сделок"),
@@ -2110,6 +2118,7 @@ class ArbitrageBot:
             tasks.append(self._spawn("opps", lambda: opps_ui.opps_loop(self)))
             tasks.append(self._spawn("news", lambda: news.news_loop(self)))
             tasks.append(self._spawn("newstrade", lambda: news_trade.newstrade_loop(self)))
+            tasks.append(self._spawn("sniper", lambda: sniper.sniper_loop(self)))
             tasks.append(self._spawn("traffic", lambda: traffic.traffic_loop(self)))
             tasks.append(self._spawn("copy", lambda: copy_ui.copy_loop(self)))
             tasks.append(self._spawn("mentors", lambda: mentors_ui.mentors_loop(self)))
