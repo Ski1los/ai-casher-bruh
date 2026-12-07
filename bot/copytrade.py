@@ -409,7 +409,7 @@ def new_state() -> dict:
             "mentors": {}, "calib": {"rts": [], "cost": None}, "profit": {},
             "autonomy": {}, "pulse": {},
             # v50: эти разделы раньше терялись при восстановлении из бэкапа (restore берёт только известные ключи)
-            "news": {}, "newstrade": {}, "traffic": {}, "traffic_hosts": {}}
+            "news": {}, "newstrade": {}, "traffic": {}, "traffic_hosts": {}, "savings": {}}
 
 
 # ---------------------------------------------------------------------------

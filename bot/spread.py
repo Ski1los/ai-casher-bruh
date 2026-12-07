@@ -276,6 +276,10 @@ class Spread:
         t._roll_day()
         if self.live and t.state.day_pnl_usd <= -self.b.settings.daily_loss_usd:
             out.append(f"дневной убыток достиг лимита ${self.b.settings.daily_loss_usd:g} — продолжу завтра")
+        until = float(self.st.get("paused_until") or 0)
+        if self.live and until > time.time():
+            out.append("🛡 Страж прибыли: настоящие сделки спреда доказанно теряют — пауза до "
+                       f"{self.when(until)} (снять: /profit)")
         return out
 
     # --- анализ ------------------------------------------------------------------------------------
@@ -365,7 +369,7 @@ class Spread:
         fee_a, fee_b = float(ma.get("taker") or 0.001), float(mb.get("taker") or 0.001)
         # 1. деньги и сумма сделки
         try:
-            free = await t.free(src, quote)
+            free = await t.spendable(src, quote)  # + 💰 копилка: перед покупкой бот заберёт
         except Exception as e:
             return ev.no("error", f"баланс {self.name(src)}: {human_error(e)}")
         cap = min(float(st["max_usd"]), float(b.settings.max_trade_usd), float(tf.st["max_usd"]))
@@ -525,6 +529,9 @@ class Spread:
         fee_a = float(m.get("taker") or 0.001)
         async with t._lock:
             t._check_limits(ev.usd, True, "auto")
+            if t.parked(ev.src, self.b.settings.quote) > 0:  # 💰 недостающее — из копилки
+                if await t.make_room(ev.src, self.b.settings.quote, ev.usd) + 1e-6 < ev.usd:
+                    raise TradeError("деньги из копилки ещё не вернулись — попробую позже")
             book = await self.b.scanner.order_book(ev.src, ev.symbol)  # цена за секунды анализа не ушла?
             _, coins = simulate_buy(book.get("asks") or [], ev.usd, fee_a)
             slip = self.b.settings.max_slippage_percent / 100
@@ -789,9 +796,6 @@ class Spread:
             return msgs
 
     # --- тексты ------------------------------------------------------------------------------------
-
-    def mode_word(self, mode: str) -> str:
-        return "🧪 ТЕСТ (на бумаге)" if mode == "test" else "💵"
 
     def open_text(self, run: dict) -> str:
         coin = html.escape(run["coin"])

@@ -62,6 +62,7 @@ LOOP_NAMES = {
     "ping": "не-засыпание в облаке", "pulse": "пульс рынка GMGN/Axiom", "transfers": "переводы между биржами",
     "news": "новости и их влияние на рынок", "newstrade": "сделки по новостям",
     "traffic": "учёт трафика (5 ГБ Render)", "failover": "запасной хостинг (отметка «я работаю»)",
+    "savings": "копилка Bybit Earn",
 }
 
 
@@ -455,8 +456,11 @@ class Autonomy:
                     "— нажми «🔓 Разрешить деньги» в /autonomy.")
         if proven and st["real"]:
             r = proven[0]
-            why = self.pilot_block(ev, now) if r == "pilot" else self.meme_block(ev, now) if r == "meme" else \
-                "треугольники сам не включаю: им нужно от $15 на бирже — /trade"
+            why = self.pilot_block(ev, now) if r == "pilot" else self.meme_block(ev, now) if r == "meme" else {
+                "tri": "треугольники сам не включаю: им нужно от $15 на бирже — /trade",
+                "spread": "спред на настоящие деньги включаешь ты: /spread → «💵 Реальные сделки» (нужны переводы)",
+                "news": "сделки по новостям на настоящие деньги включаешь ты: /newstrade real",
+            }.get(r, "")
             if why:
                 return f"{ROUTES[r][0]}: {why}."
         if not b.trader.creds:
@@ -773,7 +777,7 @@ async def autonomy_loop(b) -> None:
             await tick(b)
         except Exception:
             log.exception("Ошибка полного автомата")
-        await asyncio.sleep(TICK_SEC)
+        await b.traffic.sleep(TICK_SEC, cap=2)  # 📶 в экономии трафика — раз в 10 мин
 
 
 def keyboard(b):

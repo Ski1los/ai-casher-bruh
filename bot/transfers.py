@@ -372,7 +372,7 @@ class Transfers:
                 free += float((fb.get("free") or {}).get(coin) or 0)
             except Exception as e:
                 log.debug("Funding Bybit: %s", e)
-        return free
+        return free + self.b.trader.parked(ex_name, coin)  # 💰 копилку бот вернёт перед выводом
 
     async def deposit_address(self, ex_name: str, coin: str, net_key: str) -> tuple[str, str | None]:
         key = (ex_name, coin, net_key)
@@ -781,6 +781,8 @@ class Transfers:
         if old is None or time.time() - old.created_at > PLAN_TTL_SEC:
             raise TradeError("проверка устарела — запусти /transfer заново")
         async with self._lock:
+            if self.b.trader.parked(old.src, old.coin) > 0:  # 💰 сначала забираем из копилки, потом выводим
+                await self.b.trader.make_room(old.src, old.coin, float(old.amount) + float(old.fee or 0))
             plan = await self.analyze(old.coin, old.amount, old.src, old.dst, source=old.source, force=True)
             if not plan.ok:
                 bad = "; ".join(t for s, t in plan.checks if s == "bad")
@@ -898,7 +900,7 @@ class Transfers:
         free = {}
         for n in t.working[:2]:
             try:
-                free[n] = await t.free(n, quote)
+                free[n] = await t.spendable(n, quote)
             except Exception as e:
                 log.info("Автобаланс: баланс %s: %s", n, e)
                 return None
@@ -1117,7 +1119,7 @@ async def transfers_loop(b: ArbitrageBot) -> None:
         except Exception:
             log.exception("Переводы: цикл")
         b._beats["transfers"] = time.time()
-        await asyncio.sleep(TRACK_SEC)
+        await b.traffic.sleep(TRACK_SEC, cap=2)  # 📶 в экономии трафика — раз в 4 мин
 
 
 def register(b: ArbitrageBot) -> None:

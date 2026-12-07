@@ -151,7 +151,7 @@ async def scalp_preflight(b: ArbitrageBot) -> list[str]:
         if b.scalper.positions.get(name):
             continue  # деньги сейчас в монете — это нормально
         try:
-            free = await t.free(name, b.settings.quote)
+            free = await t.spendable(name, b.settings.quote)
         except Exception as e:
             out.append(f"{title}: не смог прочитать баланс ({human_error(e)})")
             continue
@@ -333,7 +333,7 @@ async def readiness(b: ArbitrageBot) -> tuple[str, InlineKeyboardMarkup]:
                          "продажа по цели стоит на бирже")
             continue
         try:
-            free = await t.free(ex_name, quote)
+            free = await t.spendable(ex_name, quote)
         except Exception as e:
             lines.append(f"2️⃣ ⚠️ {title}: баланс не прочитан ({html.escape(human_error(e))})")
             continue
@@ -448,7 +448,7 @@ async def preflight(b: ArbitrageBot) -> list[str]:
         if problem:
             out.append(f"{title}: {problem}" + ("" if t.state.live else " (в тесте не мешает, в реальном режиме ордера не пройдут)"))
         try:
-            free = await t.free(name, b.settings.quote)
+            free = await t.spendable(name, b.settings.quote)
         except Exception:
             continue
         need = t.min_start_usd(name)

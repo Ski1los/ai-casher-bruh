@@ -246,7 +246,7 @@ def title_id(title: str) -> str:
     return hashlib.sha1(" ".join(_norm(title).split()[:14]).encode()).hexdigest()[:10]
 
 
-def clean_title(title: str, source_kind: str = "") -> str:
+def clean_title(title: str) -> str:
     title = html.unescape(re.sub(r"<[^>]+>", " ", title or ""))
     title = re.sub(r"\s+", " ", title).strip()
     if " - " in title and len(title.rsplit(" - ", 1)[1]) <= 40:  # Google News: «Заголовок - Издание»
@@ -824,10 +824,6 @@ class News:
                     out[c] = (until, why)
         return out
 
-    def coin_risk(self, coin: str, now: float | None = None) -> str | None:
-        x = self.risk(now).get(coin)
-        return x[1] if x else None
-
     def mood(self, now: float | None = None) -> tuple[float, str, list[dict]]:
         """Настроение рынка по новостям за 6 ч: сумма ожидаемых ходов с затуханием по времени."""
         now = time.time() if now is None else now
@@ -1227,10 +1223,6 @@ class News:
                               "usual_move_4h_pct": e["est"]} for e in d["events"][:6]],
                 "learned": [{"type": r["name"], "move_4h_pct": r["est"], "samples": r["n"]} for r in d["learn"][:6]],
                 "digest": (d["digest"] or {}).get("text", "")}
-
-
-def paper_rets(b) -> list[float]:
-    return [float(c["pct"]) for c in b.news.st["paper"]["closed"]]
 
 
 async def news_loop(b: ArbitrageBot) -> None:

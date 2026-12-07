@@ -82,8 +82,9 @@ def month_fraction(now: float) -> float:
     return min(1.0, max(86400.0 / span, (now - start) / span))
 
 
-def read_netdev(path: str = "/proc/net/dev") -> int | None:
-    """Сколько байт прошло через сетевые интерфейсы контейнера (кроме lo), в обе стороны. None — не Linux."""
+def read_netdev(path: str = "/proc/net/dev", out_only: bool = False) -> int | None:
+    """Сколько байт прошло через сетевые интерфейсы контейнера (кроме lo), в обе стороны (out_only — только
+    исходящие: именно их Render называет outbound bandwidth). None — не Linux."""
     try:
         with open(path, encoding="ascii") as f:
             lines = f.readlines()[2:]
@@ -96,7 +97,7 @@ def read_netdev(path: str = "/proc/net/dev") -> int | None:
             continue
         parts = rest.split()
         if len(parts) >= 9:
-            total += int(parts[0]) + int(parts[8])
+            total += (0 if out_only else int(parts[0])) + int(parts[8])
     return total
 
 
@@ -114,6 +115,7 @@ class Traffic:
         self._session_hosts: dict[str, int] = {}  # с последнего сохранения
         self._session_bytes = 0
         self._last_raw = read_netdev(netdev)
+        self._last_out = read_netdev(netdev, out_only=True)
         self._last_level: int | None = None
         self.budget = self._budget_env(self.host)
 
@@ -159,6 +161,7 @@ class Traffic:
         st.setdefault("days", {})
         st.setdefault("budget_gb", None)  # выставлено командой /traffic budget (иначе из TRAFFIC_BUDGET_GB)
         st.setdefault("prev", None)       # итог прошлого месяца
+        st.setdefault("out", 0)           # из них исходящие (Render считает именно их; бюджет — по обоим, с запасом)
         return st
 
     def budget_bytes(self) -> float:
@@ -182,7 +185,7 @@ class Traffic:
         if st["month"] != month:
             if st["month"]:
                 st["prev"] = {"month": st["month"], "used": st["used"]}
-            st.update(month=month, used=0, hosts={}, days={})
+            st.update(month=month, used=0, hosts={}, days={}, out=0)
         raw = read_netdev(self.netdev)
         if raw is not None and self._last_raw is not None and raw >= self._last_raw:
             delta = raw - self._last_raw
@@ -191,6 +194,10 @@ class Traffic:
         else:
             delta = self._session_bytes  # не Linux: только то, что видно через aiohttp
         self._last_raw = raw
+        out = read_netdev(self.netdev, out_only=True)
+        if out is not None and self._last_out is not None:
+            st["out"] = int(st.get("out") or 0) + (out - self._last_out if out >= self._last_out else out)
+        self._last_out = out
         hosts = st["hosts"]
         for h, n in self._session_hosts.items():
             hosts[h] = hosts.get(h, 0) + n
@@ -236,6 +243,19 @@ class Traffic:
         f = self.factor()
         await asyncio.sleep(base * (min(f, cap) if cap else f))
 
+    def runs_out(self, now: float | None = None) -> str | None:
+        """Какого числа кончится бюджет при нынешнем темпе (None — хватит до конца месяца)."""
+        now = time.time() if now is None else now
+        used, budget = float(self.st["used"]), self.budget_bytes()
+        frac = month_fraction(now)
+        t = time.gmtime(now)
+        days_in = calendar.monthrange(t.tm_year, t.tm_mon)[1]
+        per_day = used / max(frac * days_in, 1.0)
+        if per_day <= 0 or self.projected(now) <= budget:
+            return None
+        day = min(days_in, int(max(budget - used, 0) / per_day + (t.tm_mday - 1 + t.tm_hour / 24)) + 1)
+        return f"{day:02d}.{t.tm_mon:02d}"
+
     def per_day_left(self, now: float | None = None) -> float:
         """Сколько байт в среднем можно тратить в оставшиеся дни месяца."""
         now = time.time() if now is None else now
@@ -254,7 +274,8 @@ class Traffic:
         seen = sum(n for _, n in hosts) or 1
         return {"month": st["month"], "used": st["used"], "budget": self.budget_bytes(), "projected": self.projected(now),
                 "level": lvl, "level_name": LEVEL_NAME[lvl], "factor": LEVEL_FACTOR[lvl],
-                "per_day_left": self.per_day_left(now),
+                "per_day_left": self.per_day_left(now), "out": int(st.get("out") or 0),
+                "runs_out": self.runs_out(now),
                 "hosts": [{"host": h, "share": round(n / seen, 3), "bytes": n} for h, n in hosts[:8]],
                 "days": st["days"], "prev": st.get("prev")}
 
@@ -264,10 +285,21 @@ class Traffic:
                 if self.on_render else f"📶 <b>Трафик за месяц</b> на хостинге «{html.escape(self.host)}»")
         lines = [head,
                  f"Потрачено: <b>{gb(d['used'])}</b> из бюджета {gb(d['budget'])}",
-                 f"Прогноз на месяц при таком темпе: {gb(d['projected'])}",
+                 f"Прогноз на месяц при таком темпе: {gb(d['projected'])}"
+                 + (f" — бюджета хватит до {d['runs_out']}" if d["runs_out"] else " — хватит до конца месяца"),
                  f"Режим: <b>{d['level_name']}</b>"
                  + ("" if d["level"] == 0 else " — тяжёлые циклы реже, видео эфиров выключено"),
                  f"Можно тратить в среднем: {gb(d['per_day_left'])} в сутки до конца месяца"]
+        if d["out"]:
+            lines.append(f"Из них исходящий (его Render считает точно): {gb(d['out'])}. Бюджет бот считает по обоим "
+                         "направлениям — с запасом, на случай если Render считает и ответы на запросы бота")
+        fo = getattr(self.b, "failover", None) if self.b is not None else None
+        lease = getattr(fo, "last_lease", None)
+        if fo is not None and getattr(fo, "on", False) and lease is not None and not lease.legacy:
+            other = lease.standby(time.time() if now is None else now)
+            lines.append(f"🔋 Запасная копия «{html.escape(other)}» на месте: если трафик кончается, бот сам переедет "
+                         "туда и вернётся 1-го числа (/host)" if other and other != fo.me else
+                         "🔋 Запасной копии нет: при нехватке трафика бот только экономит (README → «🖥 Запасной хостинг»)")
         if d["hosts"]:
             lines.append("\n<b>Кто ест трафик</b> (доли запросов бота):")
             for h in d["hosts"]:
@@ -281,6 +313,15 @@ class Traffic:
         lines.append("\n<i>Цифра бота может отличаться от Render на 10–20%. Если в Render (Dashboard → Billing) "
                      "больше — напиши /traffic used 3.2 (сколько там ГБ), бот подстроится. Бюджет: /traffic budget 4</i>")
         return "\n".join(lines)
+
+    def short_line(self, now: float | None = None) -> str:
+        """Одна строка для ежедневного отчёта (только Render: на других хостингах лимита нет)."""
+        if not self.on_render:
+            return ""
+        d = self.status_dict(now)
+        tail = f"кончится ~{d['runs_out']}" if d["runs_out"] else "хватит до конца месяца"
+        return (f"📶 Трафик Render: {gb(d['used'])} из {gb(d['budget'])}, {tail}"
+                + ("" if d["level"] == 0 else f" · режим {d['level_name']}") + " · /traffic")
 
     def level_change_text(self, now: float | None = None) -> str | None:
         """Сообщение, когда режим экономии сменился (None — не менялся)."""

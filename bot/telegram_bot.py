@@ -30,7 +30,7 @@ from aiogram.types import (
 )
 
 from . import (autonomy, copy_ui, council, demo_report, extras_ui, failover, feed, meme_ui, market_ui, mentors_ui, news, news_ui,
-               news_trade, notify, traffic, opps_ui, profit_ui, pulse_ui, spread, trading_ui, transfers,
+               news_trade, notify, traffic, opps_ui, profit_ui, pulse_ui, savings, spread, trading_ui, transfers,
                updater, users_ui)
 from .copytrade import CopyTrader
 from .memetrade import MemeTrader
@@ -71,6 +71,7 @@ COPY_FILE = DATA_DIR / "copytrade.json"  # копитрейдинг: кошел�
 EXPLAIN_KEEP = 30  # для скольких последних сообщений с сигналами помнить данные для кнопки «Разбор»
 MAX_IN_MESSAGE = 10  # сколько связок показывать в одном сообщении
 MAX_TRI_IN_MESSAGE = 5  # сколько треугольников показывать
+POLL_TIMEOUT_SEC = 50  # Telegram держит запрос getUpdates до 50 с и отвечает сразу, как пришло сообщение
 BACKUP_EVERY_SEC = 30 * 60  # как часто сохранять статистику демо в Telegram
 BACKUP_MIN_GAP_SEC = 5 * 60  # 📶 и не чаще раза в 5 минут даже при событиях (каждый бэкап — файл в Telegram)
 SCAN_MIN_SEC = 120  # 📶 сканер всех тикеров не чаще раза в 2 минуты: бесплатный Render даёт 5 ГБ трафика в месяц
@@ -551,6 +552,10 @@ class ArbitrageBot:
         self.news = news.News(self)
         # 🤖 торговля по новостям: новость → токен → проверки → сделка; демо, потом реал (bot/news_trade.py)
         self.newstrade = news_trade.NewsTrader(self)
+        # 💰 копилка: свободные USDT на Bybit — под проценты Earn, перед покупкой бот сам забирает (bot/savings.py);
+        # состояние — в copy.st["savings"]
+        self.savings = savings.Savings(self)
+        self.trader.savings = self.savings
         # 📶 учёт трафика: бесплатный Render даёт 5 ГБ в месяц на всё — бот меряет и сам экономит (bot/traffic.py)
         self.traffic = traffic.Traffic(self)
         traffic.install(self.traffic)
@@ -1117,7 +1122,13 @@ class ArbitrageBot:
             profit_line = ""
         if profit_line:
             parts.append(profit_line)
+        savings_line = self.savings.short_line()
+        if savings_line:
+            parts.append(savings_line)
         parts.append(self.autonomy.summary_line())
+        traffic_line = self.traffic.short_line()
+        if traffic_line:
+            parts.append(traffic_line)
         parts.append("Комиссии, узкие места и рекомендации: /analysis" + (" · мнение ИИ: /ai" if self.ai.configured else ""))
         return "\n\n".join(parts)
 
@@ -1607,6 +1618,7 @@ class ArbitrageBot:
         feed.register(self)
         transfers.register(self)
         spread.register(self)
+        savings.register(self)
         news_ui.register(self)
         traffic.register(self)
         failover.register(self)
@@ -1883,7 +1895,7 @@ class ArbitrageBot:
                     self.save_trading()
                 except Exception:
                     log.exception("Не удалось записать стоимость портфеля")
-            await asyncio.sleep(15 * 60)
+            await self.traffic.sleep(15 * 60, cap=4)  # 📶 в экономии трафика — реже
 
     # --- запуск -------------------------------------------------------------
 
@@ -2045,6 +2057,7 @@ class ArbitrageBot:
                     BotCommand(command="autopilot", description="🤖 Автопилот: бот торгует сам"),
                     BotCommand(command="scalp", description="🎯 Режим $5: состояние и сделки"),
                     BotCommand(command="spread", description="⚖️ Спред-арбитраж: купить дешевле → продать дороже"),
+                    BotCommand(command="savings", description="💰 Копилка: проценты на свободные USDT"),
                     BotCommand(command="transfer", description="🔁 Перевод монет между биржами (с проверкой)"),
                     BotCommand(command="lab", description="🧪 Лаборатория: стратегии вживую"),
                     BotCommand(command="copy", description="🐋 Копитрейдинг: умные кошельки"),
@@ -2091,6 +2104,7 @@ class ArbitrageBot:
                 tasks.append(asyncio.create_task(self._check_keys_on_start()))
                 tasks.append(self._spawn("keys", self._keys_watch_loop))
                 tasks.append(self._spawn("transfers", lambda: transfers.transfers_loop(self)))
+                tasks.append(self._spawn("savings", lambda: savings.savings_loop(self)))
             tasks.append(self._spawn("alerts", lambda: extras_ui.alerts_loop(self)))
             tasks.append(self._spawn("radar", lambda: market_ui.radar_loop(self)))
             tasks.append(self._spawn("opps", lambda: opps_ui.opps_loop(self)))
@@ -2117,7 +2131,8 @@ class ArbitrageBot:
             if cloud_port() or os.getenv("RENDER"):
                 tasks.append(self._spawn("update", self._update_loop))
             log.info("Память после запуска: %s · заморожено объектов старта: %d", memory_line(), freeze_startup())
-            await self.dp.start_polling(self.bot)
+            # 📶 длинный опрос Telegram: 50 с вместо 10 — в 5 раз меньше запросов, а сообщения приходят так же сразу
+            await self.dp.start_polling(self.bot, polling_timeout=POLL_TIMEOUT_SEC)
         finally:
             aiogram_log.removeHandler(self.conflicts)
             for t in tasks + [item[1] for item in self._loops.values()]:

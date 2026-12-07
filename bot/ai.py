@@ -283,7 +283,6 @@ THINK_ROOM = 6000
 # Это временно и не наша ошибка: повторяем через несколько секунд, потом берём другую модель Gemini,
 # а занятую не трогаем 10 минут. В чат — одна понятная строка, а не сырой JSON сервера.
 BUSY_STATUSES = (500, 502, 503, 504)
-BUSY_WORDS = ("overloaded", "high demand", "unavailable", "try again later", "resource has been exhausted")
 BUSY_RETRY_SEC = 3.0
 BUSY_MODEL_SEC = 10 * 60
 BUSY_TEXT = "серверы Google сейчас перегружены (ошибка {status}, это временно, ключ в порядке)"
