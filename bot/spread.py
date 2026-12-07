@@ -797,9 +797,6 @@ class Spread:
 
     # --- тексты ------------------------------------------------------------------------------------
 
-    def mode_word(self, mode: str) -> str:
-        return "🧪 ТЕСТ (на бумаге)" if mode == "test" else "💵"
-
     def open_text(self, run: dict) -> str:
         coin = html.escape(run["coin"])
         head = "🧪 <b>Спред (ТЕСТ, на бумаге)</b>" if run["mode"] == "test" else "⚖️ <b>Спред: сделка открыта</b>"

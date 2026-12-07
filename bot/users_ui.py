@@ -30,10 +30,6 @@ MAX_INVITES = 5          # одновременно действующих сс�
 MAX_USERS = 20
 
 
-def new_users_state() -> dict:
-    return {"users": {}, "invites": {}}
-
-
 def export(b: ArbitrageBot) -> dict:
     out = {"users": dict(b.users), "invites": dict(b.invites)}
     if getattr(b, "muted", None):  # 🔕 кто выключил уведомления — пишем, только если такие есть

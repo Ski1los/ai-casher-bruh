@@ -1126,6 +1126,9 @@ class ArbitrageBot:
         if savings_line:
             parts.append(savings_line)
         parts.append(self.autonomy.summary_line())
+        traffic_line = self.traffic.short_line()
+        if traffic_line:
+            parts.append(traffic_line)
         parts.append("Комиссии, узкие места и рекомендации: /analysis" + (" · мнение ИИ: /ai" if self.ai.configured else ""))
         return "\n\n".join(parts)
 

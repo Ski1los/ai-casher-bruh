@@ -314,6 +314,15 @@ class Traffic:
                      "больше — напиши /traffic used 3.2 (сколько там ГБ), бот подстроится. Бюджет: /traffic budget 4</i>")
         return "\n".join(lines)
 
+    def short_line(self, now: float | None = None) -> str:
+        """Одна строка для ежедневного отчёта (только Render: на других хостингах лимита нет)."""
+        if not self.on_render:
+            return ""
+        d = self.status_dict(now)
+        tail = f"кончится ~{d['runs_out']}" if d["runs_out"] else "хватит до конца месяца"
+        return (f"📶 Трафик Render: {gb(d['used'])} из {gb(d['budget'])}, {tail}"
+                + ("" if d["level"] == 0 else f" · режим {d['level_name']}") + " · /traffic")
+
     def level_change_text(self, now: float | None = None) -> str | None:
         """Сообщение, когда режим экономии сменился (None — не менялся)."""
         lvl = self.level(now)

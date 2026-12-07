@@ -95,9 +95,6 @@ def counts(b: ArbitrageBot, since: float) -> dict[str, int]:
     return out
 
 
-ICON = {"trade": "💹", "meme": "🐋", "auto": "♾", "warn": "⚠️", "info": "•"}
-
-
 def text(b: ArbitrageBot, n: int = 15) -> str:
     rows = items(b, n)
     if not rows:

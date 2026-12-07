@@ -196,3 +196,62 @@ def test_traffic_text_without_failover_object():
     b = SimpleNamespace(copy=SimpleNamespace(st={}))
     meter = tm.Traffic(b, netdev="/нет", host="raven")
     assert "raven" in meter.text()
+
+
+# --- общие тикеры: новости и приложение не качают все пары заново -----------------------------------------
+
+def test_tickers_shared_and_coalesced(monkeypatch):
+    from bot import scanner as sc
+
+    calls = {"n": 0}
+
+    async def download(self, name, ex):
+        calls["n"] += 1
+        await asyncio.sleep(0.01)
+        return {"BTC/USDT": {"bid": 1, "ask": 2, "n": calls["n"]}}
+
+    monkeypatch.setattr(sc.Scanner, "_download_tickers", download)
+    monkeypatch.setattr(sc, "TICKERS_SHARE_SEC", 0.05)
+    s = sc.Scanner.__new__(sc.Scanner)
+    s._tickers, s._tickers_wait = {}, {}
+
+    async def flow():
+        a, b = await asyncio.gather(s._fetch_spot_tickers("bybit", None), s._fetch_spot_tickers("bybit", None))
+        assert a is b and calls["n"] == 1  # два одновременных запроса — одна загрузка
+        await s._fetch_spot_tickers("bybit", None, max_age=30)
+        assert calls["n"] == 1  # свежие — из памяти
+        await s._fetch_spot_tickers("bybit", None, max_age=0)
+        assert calls["n"] == 2  # сканер всегда берёт свежие
+        await asyncio.sleep(0.1)
+        assert "bybit" not in s._tickers  # из памяти удалены (512 МБ)
+
+    asyncio.run(flow())
+
+
+def test_tickers_error_reaches_all_waiters(monkeypatch):
+    from bot import scanner as sc
+
+    async def download(self, name, ex):
+        await asyncio.sleep(0.01)
+        raise RuntimeError("биржа недоступна")
+
+    monkeypatch.setattr(sc.Scanner, "_download_tickers", download)
+    s = sc.Scanner.__new__(sc.Scanner)
+    s._tickers, s._tickers_wait = {}, {}
+
+    async def flow():
+        res = await asyncio.gather(s._fetch_spot_tickers("bingx", None), s._fetch_spot_tickers("bingx", None),
+                                   return_exceptions=True)
+        assert all(isinstance(r, RuntimeError) for r in res) and not s._tickers_wait
+
+    asyncio.run(flow())
+
+
+def test_daily_report_has_traffic_line(bot_env, monkeypatch):
+    b, _ = bot_env
+    monkeypatch.setenv("RENDER", "true")
+    line = b.traffic.short_line()
+    assert line.startswith("📶 Трафик Render") and "/traffic" in line
+    assert "📶 Трафик Render" in b.report_text()
+    monkeypatch.delenv("RENDER")
+    assert tm.Traffic(None, netdev="/нет", host="raven").short_line() == ""

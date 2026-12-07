@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 DEFAULT_TAKER_FEE = 0.001  # 0.1%, если биржа не сообщила комиссию
 MARKETS_RELOAD_SEC = 6 * 3600  # 📶 v52: список пар (~1700 на биржу, самый тяжёлый ответ) — раз в 6 ч, а не каждый час.
 # Новые монеты появятся в поиске чуть позже, а пропавшие пары и так отсеиваются: у них нет свежих тикеров.
+TICKERS_SHARE_SEC = 45  # 📶 v52: новости и приложение берут тикеры последнего скана, а не качают все пары заново
 
 # Грузим только спот: без фьючерсов и опционов меньше памяти (важно для бесплатного
 # хостинга с 512 МБ) и меньше запросов к бирже. А defaultType="spot" важен для Bybit:
@@ -246,6 +247,8 @@ class Scanner:
         self.settings = settings
         self.exchanges: dict[str, ccxt.Exchange] = {}
         self._markets_loaded_at: dict[str, float] = {}
+        self._tickers: dict[str, tuple[float, dict]] = {}   # 📶 биржа → (когда, тикеры): общие на 45 с
+        self._tickers_wait: dict[str, asyncio.Future] = {}  # запрос уже идёт — второй ждёт его, а не качает заново
         self._lock = asyncio.Lock()
         self.last_result: ScanResult | None = None
         self.liquid: dict[str, list[str]] = {}  # биржа → самые ликвидные пары (для автопилота)
@@ -292,8 +295,45 @@ class Scanner:
                     m["_ccxt_taker"] = m.get("taker")
                 m["taker"] = override if override is not None else m["_ccxt_taker"]
 
-    async def _fetch_spot_tickers(self, name: str, ex: ccxt.Exchange) -> dict[str, dict]:
-        """Все спотовые тикеры биржи (любые котируемые валюты) одним запросом."""
+    async def _fetch_spot_tickers(self, name: str, ex: ccxt.Exchange,
+                                  max_age: float = TICKERS_SHARE_SEC) -> dict[str, dict]:
+        """Все спотовые тикеры биржи (любые котируемые валюты) одним запросом.
+
+        📶 Это самый частый тяжёлый запрос (~1700 пар). Свежие (не старше max_age) берём из памяти, а если такой же
+        запрос уже идёт — ждём его. Сканер просит max_age=0 (только свежие), новости и приложение — до 45 с.
+        Через 45 с тикеры из памяти удаляются (на бесплатных 512 МБ лишнего не держим)."""
+        got = self._tickers.get(name)
+        if got and max_age > 0 and time.time() - got[0] <= max_age:
+            return got[1]
+        wait = self._tickers_wait.get(name)
+        if wait is not None:
+            try:
+                return await asyncio.shield(wait)
+            except asyncio.CancelledError:
+                if not wait.cancelled():
+                    raise  # отменили нас самих
+                # отменили того, кто качал, — качаем сами
+        loop = asyncio.get_running_loop()
+        fut = self._tickers_wait[name] = loop.create_future()
+        try:
+            data = await self._download_tickers(name, ex)
+        except Exception as e:
+            fut.set_exception(e)
+            fut.exception()  # никто не ждал — не ругаться «исключение не получено»
+            raise
+        except BaseException:
+            fut.cancel()
+            raise
+        else:
+            fut.set_result(data)
+            entry = (time.time(), data)
+            self._tickers[name] = entry
+            loop.call_later(TICKERS_SHARE_SEC, lambda: self._tickers.get(name) is entry and self._tickers.pop(name))
+            return data
+        finally:
+            self._tickers_wait.pop(name, None)
+
+    async def _download_tickers(self, name: str, ex: ccxt.Exchange) -> dict[str, dict]:
         await self._ensure_markets(name, ex)
         if not ex.has.get("fetchTickers"):
             raise RuntimeError("биржа не умеет отдавать все тикеры разом")
@@ -408,7 +448,7 @@ class Scanner:
 
             names = list(self.exchanges)
             fetched = await asyncio.gather(
-                *(self._fetch_spot_tickers(n, self.exchanges[n]) for n in names),
+                *(self._fetch_spot_tickers(n, self.exchanges[n], max_age=0) for n in names),
                 return_exceptions=True,
             )
             quotes: dict[str, dict[str, Quote]] = {}
