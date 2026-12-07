@@ -294,7 +294,7 @@ def test_real_only_after_exam_and_streak_returns_to_demo(bot_env, monkeypatch):
         state["pair"] = pair(mint=m)
         offer(b, mint=m)
         run(sn.step())
-        assert fake.bought[-1] == (m, 2.0) and sn.st["open"][m]["live"], i
+        assert fake.bought[-1][0] == m and 2.0 <= fake.bought[-1][1] <= 2.8 and sn.st["open"][m]["live"], i
         state["pair"] = pair(mint=m, price=0.7)  # стоп
         run(sn.step())
         assert m not in sn.st["open"]

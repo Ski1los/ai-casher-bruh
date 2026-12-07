@@ -19,8 +19,14 @@
   Остальное складывается в оценку 0–100 (умные деньги, KOL, покупки > продаж, холдеры, ликвидность, разработчик
   продал…). Покупка — от 65 баллов. Если окажется, что 65–74 в минусе, бот сам поднимет порог (ниже — никогда).
 
-Выход: стоп −25%; ликвидность упала вдвое — продаю сразу (похоже на rug); +100% — продаю половину (тело вернули);
-после +40% стоп тянется за ценой (откат 20% от максимума — продаю); за час не пошёл — выхожу; 6 часов — выхожу.
+Выход (стартовые правила, дальше бот подбирает их по фактам — bot/sniper_exits.py): стоп −25%; был +25% и вернулся
+к цене входа — безубыток; ликвидность упала вдвое (или на 30% при минусе) — продаю сразу; продавцы давят при минусе —
+выхожу до стопа; +100% — продаю половину; после +40% стоп тянется за ценой (откат 20%); час без движения или 6 часов —
+выхожу.
+
+Защита и размер: сделка 0.6–1.4 доли по уверенности (оценке) и не больше 0.5% ликвидности пула. Новых покупок нет:
+после 3 минусов подряд (2 часа), при −15% демо-счёта за день (до завтра), когда SOL −4% за час, в шторм новостей и
+в окно макро-данных США.
 
 Демо → реал: сначала всё на демо ($20 виртуальных, настоящие цены и котировки Jupiter, комиссии учтены). Вживую —
 только источники, сдавшие экзамен (≥ 8 демо-сделок, в среднем ≥ +5% после комиссий, в плюс ≥ 40%), когда ты
@@ -48,6 +54,7 @@ from aiogram import F
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from . import sniper_exits as sx
 from .sniper_history import History, classify
 
 if TYPE_CHECKING:
@@ -66,13 +73,7 @@ LATE_5M = 60.0                # % за 5 минут — опоздали
 MAX_ROUNDTRIP = 0.08
 MAX_TRANSFER_FEE_BPS = 500
 DOMINANCE = 3.0               # главный токен с тикером должен быть в 3+ раза ликвиднее любой копии
-STOP = 0.25
 RUG_LIQ_DROP = 0.5
-HALF_AT = 1.0                 # +100% — продать половину
-TRAIL_AT = 0.4
-TRAIL_GAP = 0.2
-FLAT_SEC = 3600
-FLAT_MAX = 0.10
 HOLD_SEC = 6 * 3600
 SEEN_SEC = 6 * 3600
 QUEUE_MAX = 30
@@ -94,6 +95,18 @@ GRAD_N, GRAD_AVG, GRAD_WIN = 8, 5.0, 0.4
 BAND_N = 15
 CLOSED_KEEP = 60
 SKIPS_KEEP = 15
+# защита и размер (v54+): чем увереннее сигнал — тем больше сделка; плохая полоса или рынок — пауза
+SIZE_MULT = {"lo": 0.6, "65": 0.6, "75": 1.0, "85": 1.4}
+LIQ_SHARE = 0.005             # сделка не больше 0.5% ликвидности пула: меньше проскальзывание на входе и выходе
+PAUSE_STREAK = 3              # 3 сделки подряд в минус — 2 часа без новых покупок
+PAUSE_SEC = 2 * 3600
+DAY_DD = 0.15                 # демо-счёт за день −15% — до конца дня без новых покупок
+SOL_DROP = -4.0               # SOL −4% за час — мемкоины падают сильнее, новых покупок нет
+SOL_EVERY = 300
+PRESSURE_SELLS = 20           # продаж за час ≥ 20 и вдвое больше покупок, а мы в минусе — выходим, не дожидаясь стопа
+AFTER_MAX = 20
+PATHS_KEEP = 40
+TUNE_EVERY = 6 * 3600
 
 SRC_TEXT = {"news": "новость", "trend": "тренд GMGN", "new": "New Pairs", "stretch": "Final Stretch",
             "migrated": "Migrated", "smart": "умные деньги", "kol": "KOL", "callout": "колл", "promo": "реклама DexScreener",
@@ -148,8 +161,9 @@ NEGATIVE_CATS = {"delist", "bankrupt", "depeg", "hack", "outage", "lawsuit", "ba
 def new_state() -> dict:
     return {"on": True, "real": False, "notify": True, "cash": DEMO_START, "open": {}, "closed": [], "skips": [],
             "queue": [], "seen": {}, "terms": {}, "srcs": {}, "bands": {}, "why": {}, "min_score": MIN_SCORE,
-            "day": ["", 0, 0.0], "streak": 0, "real_usd": REAL_USD, "reverted": "", "checked": 0, "found": 0,
-            "last_step": 0.0, "notes": []}
+            "day": ["", 0, 0.0, 0.0, DEMO_START], "streak": 0, "real_usd": REAL_USD, "reverted": "", "checked": 0,
+            "found": 0, "last_step": 0.0, "notes": [], "exit": dict(sx.DEFAULT_EXIT), "paths": [], "after": {},
+            "tune": {}, "pause_until": 0.0, "pause_why": "", "sol": [], "dstreak": 0}
 
 
 def _short(mint: str) -> str:
@@ -495,15 +509,23 @@ class Sniper:
         async with self._lock:
             st["last_step"] = now
             events: list[dict] = []
-            if st["open"]:
+            if st["open"] or st["after"]:
                 events += await self._manage(now)
             if st["on"]:
+                await self._sol_sample(now)
                 try:
                     await self.hist.measure(now)
                     await self.hist.past_step(now)
                 except Exception as ex:
                     log.info("Снайпер: история: %s", ex)
+                e = await self._tune(now)
+                if e:
+                    events.append(e)
             if st["on"] and st["queue"]:
+                # сначала самые информативные: новость, умные деньги, KOL… (у кого больше умных денег — раньше)
+                st["queue"].sort(key=lambda c: (_prio(c["src"][0]) if c["src"] else 99,
+                                                -max((c.get("f") or {}).get("smart") or 0,
+                                                     (c.get("f") or {}).get("smart_buys") or 0)))
                 batch, st["queue"] = st["queue"][:PER_STEP], st["queue"][PER_STEP:]
                 for c in batch:
                     try:
@@ -520,8 +542,50 @@ class Sniper:
     def _roll_day(self, now: float) -> list:
         d = self.st["day"]
         if d[0] != _day(now):
-            d[:] = [_day(now), 0, 0.0]
+            d[:] = [_day(now), 0, 0.0, 0.0, round(self.equity(), 2)]
+        while len(d) < 5:  # состояние до v54.1
+            d.append(0.0 if len(d) == 3 else round(self.equity(), 2))
         return d
+
+    # --- защита: когда не открывать новых сделок ---------------------------------------------------------------
+
+    async def _sol_sample(self, now: float) -> None:
+        st = self.st
+        if st["sol"] and now - st["sol"][-1][0] < SOL_EVERY:
+            return
+        try:
+            price = await self.b.copy.sol_usd()
+        except Exception:
+            return
+        if price:
+            st["sol"] = [x for x in st["sol"] if now - x[0] < 4500] + [[round(now), round(price, 3)]]
+
+    def sol_change(self, now: float) -> float | None:
+        """Как изменилась цена SOL примерно за час (%)."""
+        pts = [x for x in self.st["sol"] if 2700 <= now - x[0] <= 4500]
+        if not pts or not self.st["sol"]:
+            return None
+        return (self.st["sol"][-1][1] / pts[0][1] - 1) * 100
+
+    def pause_reason(self, now: float) -> str | None:
+        """Почему сейчас не открывать новых сделок (None — можно). Проверяется до запросов в сеть."""
+        st = self.st
+        if st["pause_until"] > now:
+            left = int((st["pause_until"] - now) // 60)
+            return f"{st['pause_why']} — пауза ещё {left} мин"
+        d = self._roll_day(now)
+        if d[4] and d[3] <= -DAY_DD * d[4]:
+            return f"демо-счёт сегодня {d[3]:+.2f}$ (−{DAY_DD:.0%} и больше) — до завтра без новых сделок"
+        sc = self.sol_change(now)
+        if sc is not None and sc <= SOL_DROP:
+            return f"SOL {sc:+.1f}% за час — мемкоины в такие часы падают сильнее, жду"
+        try:
+            p = self.b.news.pause(now)
+        except Exception:
+            p = None
+        if p:
+            return f"{p[1]} — новые покупки на паузе"
+        return None
 
     def _skip(self, symbol: str, why: str, now: float, src: str = "", key: str = "") -> None:
         st = self.st
@@ -625,6 +689,10 @@ class Sniper:
         if len(st["open"]) >= MAX_OPEN or d[1] >= DAY_MAX:
             self._skip(sym, f"лимит: {MAX_OPEN} позиции одновременно или {DAY_MAX} сделок в день", now, src, "limit")
             return None
+        why_pause = self.pause_reason(now)
+        if why_pause:
+            self._skip(sym, why_pause, now, src, "pause")
+            return None
         st["checked"] += 1
         f, pair = await self._features(c, now)
         if pair is None:
@@ -646,7 +714,7 @@ class Sniper:
         if why_demo is None:
             src_ok = self.passed(src)
             live = src_ok
-        usd = self._size(live)
+        usd = self._size(live, pre["score"], pair.liquidity_usd)
         sol = await self.b.copy.sol_usd()
         if not sol:
             self._skip(sym, "нет цены SOL", now, src, "price")
@@ -688,10 +756,27 @@ class Sniper:
         st = self.st
         return st["cash"] + sum(p["usd"] * (p["last"] / p["entry"]) for p in st["open"].values() if not p["live"])
 
-    def _size(self, live: bool) -> float:
+    def size_mult(self, score: float | None) -> float:
+        """Уверенность → размер: оценка 65–74 — 0.6 доли, 75–84 — полная, 85+ — 1.4. Если полоса оценок по фактам
+        демо в минусе (8+ сделок) — половина."""
+        if score is None:
+            return 1.0
+        bnd = band(score)
+        m = SIZE_MULT.get(bnd, 0.6)
+        b = self.st["bands"].get(bnd)
+        if b and b[0] >= 8 and b[1] / b[0] < 0:
+            m *= 0.5
+        return m
+
+    def _size(self, live: bool, score: float | None = None, liq: float | None = None) -> float:
+        m = self.size_mult(score)
         if live:
-            return max(0.5, min(float(self.st["real_usd"]), REAL_MAX_USD))
-        return max(DEMO_MIN, min(DEMO_MAX, self.equity() * DEMO_SHARE))
+            usd = min(float(self.st["real_usd"]) * m, REAL_MAX_USD)
+        else:
+            usd = min(DEMO_MAX, self.equity() * DEMO_SHARE * m)
+        if liq:
+            usd = min(usd, liq * LIQ_SHARE)
+        return max(0.5 if live else DEMO_MIN, round(usd, 2))
 
     async def _open(self, c: dict, f: dict, pair, a: dict, rt: float, usd: float, live: bool, now: float,
                     src: str) -> dict | None:
@@ -718,7 +803,7 @@ class Sniper:
         st["open"][mint] = {"mint": mint, "symbol": sym, "src": src, "srcs": c["src"], "live": live, "usd": usd, "usd0": usd,
                             "entry": pair.price_usd, "last": pair.price_usd, "max": pair.price_usd,
                             "liq0": pair.liquidity_usd or 0, "rt": rt, "score": a["score"], "at": now, "half": False,
-                            "realized": 0.0, "news": c.get("news", "")[:140], "sig": sig}
+                            "realized": 0.0, "news": c.get("news", "")[:140], "sig": sig, "path": []}
         self._changed()
         mode = "💵 <b>Купил по-настоящему</b>" if live else "🧪 <b>Демо-покупка</b>"
         why = ", ".join(a["plus"][:4]) or "проверки пройдены"
@@ -728,8 +813,7 @@ class Sniper:
                     + (f" ({html.escape(c['who'])})" if c.get("who") else ""))
         text = (f"{head}\n{src_line}\n✅ {html.escape(why)}\nЛиквидность {_usd(pair.liquidity_usd)}, капитализация "
                 f"{_usd(pair.market_cap or pair.fdv)}, вход+выход {-rt:.1%}.\n"
-                f"Выход: стоп −{STOP:.0%}, +{HALF_AT:.0%} — продам половину, после +{TRAIL_AT:.0%} стоп тянется за "
-                f"ценой, максимум {HOLD_SEC // 3600} ч.")
+                f"Выход: {sx.rules_text(st['exit'])}, максимум {HOLD_SEC // 3600} ч.")
         if not st["notify"] and not live:
             return None
         return {"text": text, "buttons": [("📈 График", f"https://dexscreener.com/solana/{mint}"),
@@ -737,31 +821,38 @@ class Sniper:
 
     # --- ведение позиций -------------------------------------------------------------------------------------------
 
-    def exit_why(self, pos: dict, price: float, liq: float | None, now: float) -> tuple[str | None, bool]:
-        """(почему выходим, только половину?)"""
+    def exit_why(self, pos: dict, price: float, liq: float | None, now: float, pair=None) -> tuple[str | None, bool]:
+        """(почему выходим, только половину?) Правила — из st["exit"] (подбираются по фактам, bot/sniper_exits.py)."""
+        x = self.st["exit"]
         r = price / pos["entry"] - 1
         mx = pos["max"] / pos["entry"] - 1
-        if r <= -STOP:
-            return f"стоп −{STOP:.0%}", False
-        if liq is not None and pos["liq0"] and liq < pos["liq0"] * (1 - RUG_LIQ_DROP):
-            return "ликвидность упала вдвое — похоже на rug", False
-        if not pos["half"] and r >= HALF_AT:
-            return f"+{HALF_AT:.0%}: забираю половину (вложенное вернул)", True
-        if mx >= TRAIL_AT and price <= pos["max"] * (1 - TRAIL_GAP):
-            return f"откат {TRAIL_GAP:.0%} от максимума {mx:+.0%} — фиксирую", False
-        if now - pos["at"] >= FLAT_SEC and mx < FLAT_MAX and r < 0:
-            return "за час не пошёл", False
-        if now - pos["at"] >= HOLD_SEC:
+        age = now - pos["at"]
+        if liq is not None and pos["liq0"]:
+            if liq < pos["liq0"] * (1 - RUG_LIQ_DROP):
+                return "ликвидность упала вдвое — похоже на rug", False
+            if r < 0 and liq < pos["liq0"] * 0.7:
+                return "ликвидность −30% и цена ниже входа — выхожу заранее", False
+        key, half = sx.exit_rule(r, mx, pos["half"], age, x)
+        if key:
+            text = sx.why_text(key, x)
+            if key == "trail":
+                text = f"откат {x['trail_gap']:.0%} от максимума {mx:+.0%} — фиксирую"
+            return text, half
+        if (pair is not None and r < 0 and age >= 600 and pair.sells_h1 >= PRESSURE_SELLS
+                and pair.sells_h1 > 2 * max(1, pair.buys_h1)):
+            return f"продавцы давят ({pair.sells_h1} продаж на {pair.buys_h1} покупок за час) — выхожу до стопа", False
+        if age >= HOLD_SEC:
             return f"{HOLD_SEC // 3600} часов", False
         return None, False
 
     async def _manage(self, now: float) -> list[dict]:
         st = self.st
         try:
-            pairs = await self.b.copy._pairs(list(st["open"]))
+            pairs = await self.b.copy._pairs(list(st["open"]) + [m for m in st["after"] if m not in st["open"]])
         except Exception as e:
             self.last_error = f"цены: {e}"[:160]
             return []
+        self._follow_after(pairs, now)
         events = []
         for mint, pos in list(st["open"].items()):
             if pos.get("sell_why"):
@@ -775,7 +866,8 @@ class Sniper:
                 price = pair.price_usd
                 pos["last"] = price
                 pos["max"] = max(pos["max"], price)
-                why, half = self.exit_why(pos, price, pair.liquidity_usd, now)
+                sx.add_point(pos.setdefault("path", []), now - pos["at"], (price / pos["entry"] - 1) * 100)
+                why, half = self.exit_why(pos, price, pair.liquidity_usd, now, pair)
             if pos["live"] and mint not in self.b.meme.st["positions"]:
                 why, half = why or "позицию закрыл кошелёк бота (стоп /meme или вручную)", False
             if why:
@@ -791,7 +883,7 @@ class Sniper:
         if pos["live"]:
             if half:  # реальные — целиком: частичная продажа через Jupiter — лишняя комиссия на маленькой сумме
                 part, half = 1.0, False
-                why = f"+{HALF_AT:.0%}: фиксирую (на маленькой сумме продаю целиком)"
+                why = f"+{self.st['exit']['half_at']:.0%}: фиксирую (на маленькой сумме продаю целиком)"
             if mint in self.b.meme.st["positions"]:
                 res = await self.b.meme.sell(mint, f"снайпер: {why}", now)
                 if mint in self.b.meme.st["positions"]:
@@ -819,8 +911,21 @@ class Sniper:
         base = pos.get("usd0") or usd
         pct = total / base * 100 if base else 0.0
         st["open"].pop(mint, None)
+        # 📈 следим за ценой до 6 ч от покупки и после продажи: по этим путям бот подбирает правила выхода
+        if len(st["after"]) >= AFTER_MAX:
+            st["after"].pop(min(st["after"], key=lambda m: st["after"][m]["at"]))
+        st["after"][mint] = {"at": pos["at"], "entry": pos["entry"], "rt": pos["rt"], "p": pos.get("path") or []}
         s = st["srcs"].setdefault(pos["src"], [0, 0.0, 0])
+        pause_note = ""
         if not pos["live"]:
+            d = self._roll_day(now)
+            d[3] = round(d[3] + total, 2)
+            st["dstreak"] = 0 if total > 0 else st["dstreak"] + 1
+            if st["dstreak"] >= PAUSE_STREAK:
+                st["pause_until"] = now + PAUSE_SEC
+                st["pause_why"] = f"{PAUSE_STREAK} сделки подряд в минус"
+                st["dstreak"] = 0
+                pause_note = f"\n⏸ {PAUSE_STREAK} сделки подряд в минус — 2 часа без новых покупок (рынок не мой)"
             s[0] += 1
             s[1] = round(s[1] + pct, 3)
             s[2] += pct > 0
@@ -848,8 +953,51 @@ class Sniper:
         text = (f"🎯 {mode} {'✅' if total > 0 else '🔻'} <b>{html.escape(pos['symbol'])}</b> закрыт ({html.escape(why)}): "
                 f"<b>{pct:+.1f}%</b>, {total:+.2f}$" + (f"\nДемо-счёт: ${self.equity():.2f}" if not pos["live"] else "")
                 + (f"\n⚠️ Реальный режим выключен: {st['reverted']}" if pos["live"] and not st["real"] else "")
-                + (f"\n🎓 {note}" if note else ""))
+                + (f"\n🎓 {note}" if note else "") + pause_note)
         return {"text": text, "buttons": [], "signal": False}
+
+    def _follow_after(self, pairs: dict, now: float) -> None:
+        """Цены уже проданных токенов до 6 ч от покупки → путь цены; готовый путь — в базу для подбора правил."""
+        st = self.st
+        for mint, a in list(st["after"].items()):
+            if mint in st["open"]:
+                continue
+            pair = pairs.get(mint)
+            if pair is not None and pair.price_usd and a["entry"]:
+                sx.add_point(a["p"], now - a["at"], (pair.price_usd / a["entry"] - 1) * 100)
+            if now - a["at"] >= HOLD_SEC:
+                st["after"].pop(mint)
+                if len(a["p"]) >= 3:
+                    st["paths"] = (st["paths"] + [{"p": a["p"], "rt": a["rt"]}])[-PATHS_KEEP:]
+                    st["tune"]["new"] = int(st["tune"].get("new") or 0) + 1
+
+    async def _tune(self, now: float) -> dict | None:
+        """Раз в 6 ч (если появились новые пути): подобрать правила выхода по фактам (в отдельном потоке)."""
+        st = self.st
+        t = st["tune"]
+        if len(st["paths"]) < sx.TUNE_MIN or not t.get("new") or now - float(t.get("at") or 0) < TUNE_EVERY:
+            return None
+        t["at"], t["new"] = now, 0
+        paths, cur = list(st["paths"]), dict(st["exit"])
+        try:
+            res = await asyncio.to_thread(sx.tune, paths, cur)
+        except Exception as e:
+            log.info("Снайпер: подбор правил: %s", e)
+            return None
+        t["n"] = len(paths)
+        t["cur_avg"] = round(sx.avg(paths, cur), 2)
+        self._changed()
+        if res is None:
+            t["note"] = f"проверил {len(paths)} сделок: текущие правила не хуже других"
+            return None
+        new, old_avg, new_avg = res
+        st["exit"] = new
+        t["note"] = (f"по {len(paths)} сделкам новые правила дают в среднем {new_avg:+.1f}% за сделку вместо "
+                     f"{old_avg:+.1f}%")
+        st["notes"] = (st["notes"] + [{"at": now, "text": "правила выхода: " + sx.rules_text(new)}])[-10:]
+        return {"text": f"🎯 🎓 <b>Снайпер подобрал правила выхода по фактам</b>\n{html.escape(t['note'])} "
+                        f"(и на каждой половине сделок отдельно).\nТеперь: {html.escape(sx.rules_text(new))}.",
+                "buttons": [], "signal": False}
 
     def _learn(self, now: float) -> str | None:
         """Если сделки с оценкой 65–74 (или 75–84) доказанно в минусе — поднять порог. Ниже 65 — никогда."""
@@ -921,6 +1069,16 @@ class Sniper:
                  f"порог оценки {st['min_score']}/100"]
         if st["reverted"] and not st["real"]:
             lines.append(f"↩️ Реальный режим выключен: {html.escape(st['reverted'])}")
+        pz = self.pause_reason(now) if st["on"] else None
+        if pz:
+            lines.append(f"⏸ Новые покупки на паузе: {html.escape(pz)}")
+        lines.append(f"🛡 Выход: {html.escape(sx.rules_text(st['exit']))}; ликвидность −30% в минусе, давление "
+                     f"продавцов, час без движения, {HOLD_SEC // 3600} ч — выход. Размер: 0.6–1.4 доли по оценке, "
+                     f"≤ 0.5% ликвидности")
+        if st["tune"].get("note"):
+            lines.append(f"🎓 Правила выхода: {html.escape(st['tune']['note'])}")
+        elif len(st["paths"]) < sx.TUNE_MIN:
+            lines.append(f"🎓 Подбор правил выхода по фактам — после {sx.TUNE_MIN} сделок (сейчас {len(st['paths'])})")
         if not self.b.pulse.st.get("on"):
             lines.append("⚠️ Пульс выключен — кандидаты будут только из новостей. Включить: /pulse")
         if not self.b.news.st.get("on"):
@@ -959,10 +1117,10 @@ class Sniper:
             top = sorted(st["why"].items(), key=lambda x: -x[1])[:4]
             lines.append("Чаще всего отсеивает: " + ", ".join(f"{html.escape(BLOCK_TEXT.get(k, k))[:40]} ({n})"
                                                              for k, n in top))
-        lines.append(f"\n<i>Проверки: права mint/freeze, Token-2022, honeypot (Jupiter), GMGN/RugCheck, ликвидность, "
-                     f"копии тикера, поздний вход, выученный стоп-лист. Выход: стоп −{STOP:.0%}, половина на "
-                     f"+{HALF_AT:.0%}, трейлинг, {HOLD_SEC // 3600} ч. Большинство мемкоинов падает — смотри на итог "
-                     "демо, а не на отдельные иксы.</i>")
+        lines.append("\n<i>Проверки: права mint/freeze, Token-2022, honeypot (Jupiter), GMGN/RugCheck, ликвидность, "
+                     "копии тикера, поздний вход, выученный стоп-лист. Пауза: 3 минуса подряд, −15% за день, SOL −4% "
+                     "за час, шторм/макро в новостях. Большинство мемкоинов падает — смотри на итог демо, а не на "
+                     "отдельные иксы.</i>")
         text = "\n".join(lines)
         return text if len(text) < 4000 else text[:3990] + "…"
 
