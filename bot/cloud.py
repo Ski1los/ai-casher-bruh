@@ -30,7 +30,7 @@ BACKUP_FILENAME = "bot_state.json.gz"  # 📶 сжатый: JSON жмётся в
 OLD_BACKUP_FILENAMES = ("bot_state.json",)  # до v48.1 — без сжатия, читаем и его
 BACKUP_CAPTION = "💾 Резервная копия бота (демо-счёт и настройки). Не открепляй это сообщение."
 SELF_PING_SEC = 10 * 60
-BOT_VERSION = "52"  # растёт с каждым обновлением: по нему видно, что Render поставил новую версию
+BOT_VERSION = "53"  # растёт с каждым обновлением: по нему видно, что Render поставил новую версию
 
 
 def version_text() -> str:

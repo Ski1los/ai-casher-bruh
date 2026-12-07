@@ -92,10 +92,18 @@ def outdated() -> bool:
 async def fetch_latest(session: aiohttp.ClientSession, url: str | None = None) -> str | None:
     """Номер версии в репозитории (ветка, которую развернул Render)."""
     url = url or f"https://raw.githubusercontent.com/{repo()}/{branch()}/bot/cloud.py"
-    async with session.get(url, params={"t": str(int(time.time()))}, timeout=aiohttp.ClientTimeout(total=20)) as r:
+    # 📶 ETag: файл не менялся — GitHub отвечает 304 без тела (раньше 48 раз в сутки качали ~14 КБ)
+    etag, known = UPDATE.get("etag"), UPDATE.get("latest")
+    headers = {"If-None-Match": etag} if etag and known else {}
+    async with session.get(url, params={"t": str(int(time.time()))}, headers=headers,
+                           timeout=aiohttp.ClientTimeout(total=20)) as r:
+        if r.status == 304 and known:
+            return known
         if r.status != 200:
             raise RuntimeError(f"GitHub ответил {r.status}")
-        return parse_version(await r.text())
+        latest = parse_version(await r.text())
+        UPDATE["etag"] = r.headers.get("ETag") if latest else None
+        return latest
 
 
 async def trigger(session: aiohttp.ClientSession, url: str) -> tuple[bool, str]:
