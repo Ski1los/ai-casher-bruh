@@ -777,7 +777,7 @@ async def autonomy_loop(b) -> None:
             await tick(b)
         except Exception:
             log.exception("Ошибка полного автомата")
-        await asyncio.sleep(TICK_SEC)
+        await b.traffic.sleep(TICK_SEC, cap=2)  # 📶 в экономии трафика — раз в 10 мин
 
 
 def keyboard(b):

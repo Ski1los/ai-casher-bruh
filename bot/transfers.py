@@ -1119,7 +1119,7 @@ async def transfers_loop(b: ArbitrageBot) -> None:
         except Exception:
             log.exception("Переводы: цикл")
         b._beats["transfers"] = time.time()
-        await asyncio.sleep(TRACK_SEC)
+        await b.traffic.sleep(TRACK_SEC, cap=2)  # 📶 в экономии трафика — раз в 4 мин
 
 
 def register(b: ArbitrageBot) -> None:

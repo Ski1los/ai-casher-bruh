@@ -17,6 +17,11 @@
    пишет «свободно» (#hb - …) и засыпает обратно. Основная видит «свободно» и запускается. Без двойной работы.
 4. 🛡 Если что-то пошло не так и всё же работают две — ведущая на каждом шаге проверяет, не записал ли кто-то
    своё имя новее её отметки, и тогда уступает сама.
+5. 🔋 v52: переезд ДО того, как кончился трафик. Запасная копия раз в 10 минут пишет «я на месте» (#sb raven 2 …).
+   Если на основной трафик месяца почти кончился (потрачено ≥ 90% бюджета, или ≥ 50% и режим «сильная экономия»), а запасная
+   на месте — основная сама передаёт ей работу и помечает себя «отдыхает до конца месяца» (#rest render 2026-11).
+   Так бот не работает вполсилы и Render не засыпает до 1-го числа. 1-го числа основная сама забирает работу обратно.
+   Если запасная пропадёт — отдыхающая всё равно включится (лучше вполсилы, чем никак).
 
 Настройка (переменные окружения или файл .env на запасном хостинге):
     HOST_NAME          имя копии: render / raven / … (на Render — «render» само)
@@ -33,7 +38,7 @@ import random
 import re
 import socket
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -57,8 +62,20 @@ FREE = "-"            # «свободно»: ведущая сама уступ
 # Локальные файлы состояния: после переезда с другого хостинга они устарели — берём свежий бэкап
 LOCAL_STATE_FILES = ("demo.json", "settings.json", "trading.json", "copytrade.json", "subscribers.json")
 
+SB_EVERY_SEC = 10 * 60   # запасная копия напоминает «я на месте» не чаще
+SB_FRESH_SEC = 25 * 60   # отметка запасной свежая — ей можно передать работу
+HANDOVER_LEVEL = 2       # 📶 режим «сильная экономия ×4» — пора переезжать
+HANDOVER_USED = 0.9      # …или потрачено ≥ 90% бюджета месяца
+HANDOVER_MIN_USED = 0.5  # по прогнозу — только когда уже потрачена половина (в начале месяца прогноз шумный)
+
 HB_RE = re.compile(r"#hb (\S+) (\d+) (\d+)")
 CLAIM_RE = re.compile(r"#claim (\S+) (\d+) (\d+)")
+SB_RE = re.compile(r"#sb (\S+) (\d+) (\d+)")
+REST_RE = re.compile(r"#rest (\S+) (\d{4}-\d{2})")
+
+
+def month_of(ts: float) -> str:
+    return time.strftime("%Y-%m", time.gmtime(ts))
 
 
 def _env(env=None):
@@ -96,6 +113,17 @@ class Lease:
     claim_prio: int = 0
     claim_ts: float = 0.0
     legacy: bool = False     # подписи с отметкой нет (старый бот): ts — время последней правки бэкапа
+    sb: str = ""             # 🔋 запасная копия, которая ждёт (последняя отметившаяся)
+    sb_prio: int = 0
+    sb_ts: float = 0.0
+    rest: dict = field(default_factory=dict)  # 🔋 {копия: месяц} — отдыхает до конца месяца (кончился трафик)
+
+    def resting(self, host: str, now: float) -> bool:
+        return self.rest.get(host) == month_of(now)
+
+    def standby(self, now: float) -> str:
+        """Свежая запасная копия, которой можно передать работу ('' — нет)."""
+        return self.sb if self.sb and now - self.sb_ts < SB_FRESH_SEC else ""
 
 
 def _ts(v) -> float:
@@ -118,6 +146,10 @@ def parse(caption: str | None, msg_ts: float = 0.0) -> Lease | None:
     c = CLAIM_RE.search(caption or "")
     if c:
         lease.claim, lease.claim_prio, lease.claim_ts = c.group(1), int(c.group(2)), float(c.group(3))
+    s = SB_RE.search(caption or "")
+    if s:
+        lease.sb, lease.sb_prio, lease.sb_ts = s.group(1), int(s.group(2)), float(s.group(3))
+    lease.rest = {h: m for h, m in REST_RE.findall(caption or "")}
     return lease
 
 
@@ -134,7 +166,7 @@ def decide_waiter(lease: Lease | None, me: str, prio: int, now: float) -> str:
         return "take" if mine else "wait"
     if now - lease.ts > STALE_SEC:
         return "take"
-    if prio < lease.prio:
+    if prio < lease.prio and not lease.resting(me, now):  # 🔋 отдыхаем до конца месяца — место не просим
         return "claim"
     return "wait"
 
@@ -182,26 +214,50 @@ class Failover:
         self.last_lease: Lease | None = None
         self.reason = ""
         self.release_needed = False  # уступаем главной копии: перед сном сохранить бэкап и написать «свободно»
+        self.handover_to = ""        # 🔋 передаём работу запасной (кончается трафик)
+        self.rest: dict = {}         # 🔋 {копия: месяц} для подписи при передаче
 
     # --- подпись бэкапа ---------------------------------------------------------------------------
 
-    def caption(self, holder: str | None = None, now: float | None = None, claim: Lease | None = None) -> str:
-        """Подпись закреплённого бэкапа: обычный текст + кто работает + машинная отметка."""
+    def caption(self, holder: str | None = None, now: float | None = None, claim: Lease | None = None,
+                sb: tuple[str, int, float] | None = None, rest: dict | None = None) -> str:
+        """Подпись закреплённого бэкапа: обычный текст + кто работает + машинная отметка.
+        Отметки запасной копии (#sb) и «отдыхает» (#rest) переносятся из последней прочитанной подписи."""
         now = time.time() if now is None else now
+        wall = time.time()
         holder = self.me if holder is None else holder
         human = ("🖥 Сейчас бот работает на: " + holder) if holder != FREE else "🖥 Бот переезжает на другой хостинг…"
         human += time.strftime(" · отметка %H:%M UTC", time.gmtime(now))
         tag = f"#hb {holder} {self.prio if holder == self.me else (claim.prio if claim else 0)} {int(now)}"
         if claim is not None and claim.claim:
             tag += f" #claim {claim.claim} {claim.claim_prio} {int(claim.claim_ts)}"
+        last = self.last_lease
+        if sb is None and last is not None and last.sb and last.sb != holder and wall - last.sb_ts < SB_FRESH_SEC:
+            sb = (last.sb, last.sb_prio, last.sb_ts)
+        if sb is not None:
+            tag += f" #sb {sb[0]} {sb[1]} {int(sb[2])}"
+        rest = dict(last.rest if last is not None else {}) if rest is None else rest
+        for h, m in sorted(rest.items()):
+            if m == month_of(wall):  # прошлый месяц — уже не отдыхает
+                tag += f" #rest {h} {m}"
+        if any(m == month_of(wall) for m in rest.values()):
+            human += "\n🔋 Отдыхает до 1-го числа (кончается трафик): " + ", ".join(
+                sorted(h for h, m in rest.items() if m == month_of(wall)))
         return f"{BACKUP_CAPTION}\n{human}\n{tag}"
 
     def backup_caption(self) -> str:
         """Для TelegramBackup.save: при каждом сохранении бэкапа подпись = свежая отметка ведущего."""
         if self.role == "yielding":
-            return self.caption(FREE, claim=self.last_lease)
+            return self.yield_caption()
         self.last_write = time.time()
         return self.caption(now=self.last_write)
+
+    def yield_caption(self) -> str:
+        """Подпись «место свободно». 🔋 При передаче из-за трафика место — именно запасной, а мы отдыхаем."""
+        if self.handover_to:
+            now = time.time()
+            return self.caption(FREE, claim=Lease(FREE, 0, now, self.handover_to, 0, now), rest=self.rest)
+        return self.caption(FREE, claim=self.last_lease)
 
     async def read(self, bot) -> tuple[Lease | None, int | None]:
         chat = await bot.get_chat(self.chat_id)
@@ -265,6 +321,15 @@ class Failover:
                     claim = Lease(lease.holder, lease.prio, lease.ts, self.me, self.prio, now)
                     await self._edit(bot, mid, self.caption(lease.holder, now=lease.ts, claim=claim))
                     log.info("Резерв: %s главнее — прошу место у %s", self.me, lease.holder)
+            elif (act == "wait" and mid is not None and lease is not None and not lease.legacy
+                  and lease.holder not in (FREE, self.me) and not lease.resting(self.me, now)
+                  and (lease.sb != self.me or now - lease.sb_ts > SB_EVERY_SEC)):
+                # 🔋 «я на месте»: ведущая увидит, что работу есть кому передать, если у неё кончится трафик
+                try:
+                    await self._edit(bot, mid, self.caption(lease.holder, now=lease.ts, claim=lease,
+                                                            sb=(self.me, self.prio, now)))
+                except Exception as e:
+                    log.info("Резерв: отметка «я на месте» не поставлена: %s", e)
             if not announced:
                 announced = True
                 self.role = "waiting"
@@ -309,6 +374,9 @@ class Failover:
         now = time.time() if now is None else now
         act = decide_leader(lease, self.me, self.prio, self.last_write, now)
         if act == "keep":
+            why = self.handover_reason(b, lease, now)
+            if why:
+                return await self.hand_over(b, lease, why, now)
             await self._edit(b.bot, b.backup.message_id, self.caption(now=now))
             self.last_write = now
             return act
@@ -329,6 +397,46 @@ class Failover:
         await b.dp.stop_polling()
         return act
 
+    # --- 🔋 переезд до того, как кончился трафик -------------------------------------------------
+
+    def handover_reason(self, b, lease: Lease | None, now: float) -> str | None:
+        """Пора передать работу запасной копии? → почему (None — работаем дальше)."""
+        tr = getattr(b, "traffic", None)
+        if tr is None or lease is None or lease.legacy or not self.on:
+            return None
+        other = lease.standby(now)
+        if not other or other == self.me or lease.resting(other, now):
+            return None  # запасной нет, или у неё самой кончился трафик — переезжать некуда
+        try:
+            lvl = tr.level(now)
+            budget = tr.budget_bytes()
+            used = float(tr.st["used"])
+        except Exception:
+            return None
+        if budget and (used >= HANDOVER_USED * budget or (lvl >= HANDOVER_LEVEL and used >= HANDOVER_MIN_USED * budget)):
+            from .traffic import gb
+            return (f"потрачено {gb(used)} трафика из {gb(budget)}, при таком темпе до конца месяца не хватит")
+        return None
+
+    async def hand_over(self, b, lease: Lease, why: str, now: float) -> str:
+        """Передать работу запасной копии и отдыхать до конца месяца."""
+        other = lease.standby(now)
+        self.rest = {**lease.rest, self.me: month_of(now)}
+        self.handover_to = other
+        self.reason = other
+        self.role = "yielding"
+        self.release_needed = True
+        b.yielded = True
+        log.warning("Резерв: %s → передаю работу копии %s", why, other)
+        try:
+            await b.notify(f"🔋 <b>Передаю работу запасной копии «{other}»</b>: {why}. Так бот продолжит работать в "
+                           f"полную силу, а «{self.me}» не уснёт до 1-го числа. Демо, настройки и журнал — в бэкапе. "
+                           f"1-го числа «{self.me}» сама заберёт работу обратно. Подробно: /host")
+        except Exception:
+            pass
+        await b.dp.stop_polling()
+        return "yield"
+
     async def release(self, b: ArbitrageBot) -> None:
         """Уступить место: последний бэкап и подпись «свободно» (её ждёт главная копия)."""
         if b.backup is None:
@@ -337,7 +445,7 @@ class Failover:
         try:
             await b.backup.save(b._state())
             if b.backup.message_id:
-                await self._edit(b.bot, b.backup.message_id, self.caption(FREE, claim=self.last_lease))
+                await self._edit(b.bot, b.backup.message_id, self.yield_caption())
         except Exception as e:
             log.warning("Резерв: не удалось освободить место: %s", e)
 
@@ -351,6 +459,16 @@ class Failover:
             lines.append(f"Последняя отметка «я работаю»: {_ago(now - self.last_write)} назад")
         if self.moved:
             lines.append(f"Переехала сюда с «{self.prev_holder}» (ждала {_ago(self.waited_sec)}).")
+        lease = self.last_lease
+        if lease is not None and not lease.legacy:
+            other = lease.standby(now)
+            lines.append(f"🔋 Запасная копия: <b>{other}</b> на месте (отметилась {_ago(now - lease.sb_ts)} назад) — "
+                         "если здесь кончится трафик, передам ей работу сам" if other and other != self.me else
+                         "🔋 Запасная копия не отмечалась — если кончится трафик, переехать некуда (README → "
+                         "«🖥 Запасной хостинг»)")
+            resting = sorted(h for h, m in lease.rest.items() if m == month_of(now))
+            if resting:
+                lines.append("Отдыхает до 1-го числа (кончился трафик): " + ", ".join(resting))
         lines.append("Если настроен запасной хостинг (README → «🖥 Запасной хостинг»), копия там включится сама, когда "
                      f"эта пропадёт больше чем на {STALE_SEC // 60} мин, и уступит место, когда основная вернётся.")
         return "\n".join(lines)

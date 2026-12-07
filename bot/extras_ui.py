@@ -294,4 +294,4 @@ async def alerts_loop(b: ArbitrageBot, every: float = 30) -> None:
             await check_alerts_once(b)
         except Exception:
             log.exception("Ошибка проверки алертов")
-        await asyncio.sleep(every)
+        await b.traffic.sleep(every, cap=3)  # 📶 в экономии трафика — реже (но не реже раза в 1.5 мин)
