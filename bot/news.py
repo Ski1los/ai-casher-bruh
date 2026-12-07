@@ -586,6 +586,7 @@ class News:
         seen = set(st["seen"])
         known = self.known()
         new: list[dict] = []
+        self.fresh = []  # 🎯 все новые заголовки (и «прочие», и старые) — снайперу: мемкоины и разбор прошлых новостей
         first = bool(st["first"])
         recent = [e for e in st["events"] if now - e["seen"] < 12 * 3600]
         words_of = {e["id"]: _words(e["title"]) for e in recent}
@@ -615,6 +616,7 @@ class News:
                     if c not in dup["coins"] and len(dup["coins"]) < 4:
                         dup["coins"].append(c)
                 continue
+            self.fresh.append({"title": title[:180], "t": float(published), "old": old, "cat": cat})
             if cat == "other" and not coins:
                 self.headlines.append({"title": title[:160], "src": src.name, "t": published})
                 del self.headlines[:-HEADLINES_KEEP]
@@ -980,9 +982,10 @@ class News:
             except Exception:
                 log.exception("Торговля по новостям")
         sniper = getattr(self.b, "sniper", None)  # 🎯 мемкоины из новости: тикер → токен на Solana → проверки → сделка
-        if sniper is not None and new:
+        fresh = getattr(self, "fresh", None) or []
+        if sniper is not None and fresh:
             try:
-                await sniper.process_news(new, now)
+                await sniper.process_news(fresh, now)
             except Exception:
                 log.exception("Снайпер: новости")
         return msgs

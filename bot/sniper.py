@@ -27,6 +27,10 @@
 включил /sniper real (с подтверждением) и подключён кошелёк бота (/meme). Сделка — $2 (меняется: /sniper size 3),
 дневной лимит убытка $3, не больше 2 позиций. Две реальные в минус подряд, лимит или /stop — назад в демо.
 
+📚 Учёба на истории (bot/sniper_history.py): учебник прошлых случаев (TRUMP, LIBRA, HAWK, YZY, листинги WIF/PNUT…),
+разбор прошлых новостей по свечам GeckoTerminal, наблюдение 24 ч за каждым токеном из новости и поиск новости перед
+каждым «выстрелом». Выученное по типам новостей двигает оценку (−12…+10) и подсказывает ИИ.
+
 Честно: большинство мемкоинов падает до нуля. Снайпер не обещает прибыль — он отсеивает то, что видно по цифрам
 (ловушки, rug, копии, поздний вход), режет убытки и показывает, работает ли это, на виртуальных деньгах.
 """
@@ -43,6 +47,8 @@ from typing import TYPE_CHECKING
 from aiogram import F
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+from .sniper_history import History, classify
 
 if TYPE_CHECKING:
     from .telegram_bot import ArbitrageBot
@@ -122,6 +128,7 @@ BLOCK_TEXT = {
     "rugcheck": "опасные риски RugCheck",
     "learned": "признак из стоп-листа, выученного Пульсом (доказанно теряет)",
     "unrelated": "ИИ: новость не об этом токене",
+    "bad_news": "плохая новость (скам, взлом, иск)",
     "price": "нет цены",
 }
 
@@ -341,6 +348,9 @@ def assess(f: dict, chain: dict | None = None, rt: float | None = None, src_avg:
         add(-8, f"уже {f['chg1h']:+.0f}% за час")
     if f.get("ai_related") is True:
         add(10, "ИИ: новость именно об этом токене")
+    kp = f.get("kind_pts")
+    if kp and kp[0]:
+        add(float(kp[0]), str(kp[1]))
     if rt is not None:
         if rt >= -0.02:
             add(5, f"вход+выход всего {-rt:.1%}")
@@ -371,6 +381,7 @@ class Sniper:
         self._lock = asyncio.Lock()
         self.wake = asyncio.Event()  # новость или свежий кандидат — проверить сразу, не дожидаясь шага
         self.last_error: str | None = None
+        self.hist = History(self)  # 📚 учёба на прошлых и свежих новостях (bot/sniper_history.py)
 
     @property
     def st(self) -> dict:
@@ -397,6 +408,9 @@ class Sniper:
         n = 0
         for p in picks or []:
             mint = p.get("mint")
+            chg1h = (p.get("f") or {}).get("chg1h")
+            if chg1h is not None and chg1h >= 50:  # 📚 уже «выстрелил» — была ли перед этим новость?
+                self.hist.pump_seen(p.get("symbol") or "", float(chg1h), now)
             if not mint or mint in st["open"] or now - st["seen"].get(mint, 0) < SEEN_SEC:
                 continue
             if any(c["mint"] == mint for c in st["queue"]):
@@ -418,16 +432,27 @@ class Sniper:
         st = self.st
         if not st["on"] or not events:
             return []
+        hist = self.hist
+        if not hist.st["backfilled"]:
+            n = hist.backfill_archive(now)  # один раз: весь архив новостей — в разбор прошлых новостей
+            if n:
+                log.info("Снайпер: %s прошлых новостей с токенами — в разбор", n)
         try:
             known = set(self.b.news.known())
         except Exception:
             known = set()
         terms: list[tuple[str, str, dict]] = []
         for e in events:
-            if e.get("cat") in NEGATIVE_CATS or e.get("old"):
-                continue
-            for t, kind in extract_terms(e.get("title") or "", known):
-                if now - st["terms"].get(t.upper(), 0) >= TERM_SEEN_SEC:
+            title = e.get("title") or ""
+            t_news = float(e.get("t") or now)
+            found = extract_terms(title, known)
+            if found:
+                hist.note_title(title, t_news)
+            old = e.get("old") or now - t_news > 3 * 3600
+            for t, kind in found:
+                if old:  # прошлая новость: не торговать, а разобрать по свечам, что было после неё
+                    hist.queue_past(t, kind, title, t_news, now)
+                elif now - st["terms"].get(t.upper(), 0) >= TERM_SEEN_SEC:
                     terms.append((t, kind, e))
         terms.sort(key=lambda x: {"cashtag": 0, "ticker": 1}.get(x[1], 2))
         out: list[dict] = []
@@ -441,6 +466,12 @@ class Sniper:
             pair, why = pick_token(pairs, term)
             if pair is None:
                 self._skip(term.upper(), why, now, src="news")
+                continue
+            nkind = classify(e.get("title") or "")
+            hist.track(pair, nkind, float(e.get("t") or now), e.get("title") or "", now)  # 📚 смотрим 24 ч в любом случае
+            if e.get("cat") in NEGATIVE_CATS or nkind == "scam":
+                self._skip(pair.symbol[:16], "плохая новость (скам, взлом, иск) — не покупаю, только наблюдаю", now,
+                           "news", "bad_news")
                 continue
             if pair.address in st["open"] or now - st["seen"].get(pair.address, 0) < SEEN_SEC:
                 continue
@@ -466,6 +497,12 @@ class Sniper:
             events: list[dict] = []
             if st["open"]:
                 events += await self._manage(now)
+            if st["on"]:
+                try:
+                    await self.hist.measure(now)
+                    await self.hist.past_step(now)
+                except Exception as ex:
+                    log.info("Снайпер: история: %s", ex)
             if st["on"] and st["queue"]:
                 batch, st["queue"] = st["queue"][:PER_STEP], st["queue"][PER_STEP:]
                 for c in batch:
@@ -564,7 +601,8 @@ class Sniper:
                {"role": "user", "content": (
                    f"Новость: {c['news']}\nТокен на Solana: {pair.symbol} ({pair.name}), возраст "
                    f"{age if age is None else round(age, 1)} ч, капитализация {_usd(pair.market_cap or pair.fdv)}.\n"
-                   "Эта новость именно об этом токене (а не о другом проекте или копии с тем же тикером)? "
+                   + (f"{self.hist.ai_hint(classify(c['news']))}\n" if self.hist.ai_hint(classify(c["news"])) else "")
+                   + "Эта новость именно об этом токене (а не о другом проекте или копии с тем же тикером)? "
                    'Ответ: {"related": true|false, "why": "до 80 символов по-русски"}')}]
         try:
             raw = await asyncio.wait_for(ai.client.chat(msg, max_tokens=120, background=True), 25)
@@ -593,6 +631,8 @@ class Sniper:
             self._skip(sym, BLOCK_TEXT["price"], now, src, "price")
             return None
         sym = pair.symbol[:16] or sym
+        if c.get("news"):
+            f["kind_pts"] = list(self.hist.kind_points(classify(c["news"])))
         avoid = list(self.b.pulse.st.get("avoid") or [])
         pre = assess(f, None, None, self.src_avg(), st["min_score"], avoid)
         if pre["blocks"]:
@@ -859,7 +899,9 @@ class Sniper:
         return {"on": st["on"], "real": st["real"], "equity": round(self.equity(), 2), "open": len(st["open"]),
                 "trades": len(rets), "avg": round(sum(rets) / len(rets), 2) if rets else None,
                 "wins": sum(1 for r in rets if r > 0), "min_score": st["min_score"],
-                "passed": [s for s in st["srcs"] if self.passed(s)], "checked": st["checked"]}
+                "passed": [s for s in st["srcs"] if self.passed(s)], "checked": st["checked"],
+                "history": {k: self.hist.kind_stats(k) for k in self.hist.st["kinds"]},
+                "pumps_with_news": self.hist.pump_line()}
 
     def short_line(self) -> str:
         d = self.status_dict()
@@ -899,6 +941,11 @@ class Sniper:
                 mark = "🎓 сдал" if self.passed(s) else f"{n}/{GRAD_N}" if n < GRAD_N else "не сдал"
                 lines.append(f"• {html.escape(SRC_TEXT.get(s, s))}: {n} сделок, {total / n:+.1f}%, в плюс "
                              f"{wins}/{n} — {mark}")
+        h = self.hist.st
+        if h["past_done"] or h["kinds"] or h["track"]:
+            lines.append(f"📚 История: прошлых новостей разобрано {h['past_done']}, токенов после новостей под "
+                         f"наблюдением {len(h['track'])}" + (f". {self.hist.pump_line()}" if self.hist.pump_line() else "")
+                         + " — /sniper history")
         if st["closed"]:
             lines.append("\n<b>Последние сделки:</b>")
             for c in st["closed"][-4:]:
@@ -929,6 +976,7 @@ def keyboard(b: ArbitrageBot) -> InlineKeyboardMarkup:
              InlineKeyboardButton(text="🔄 Обновить", callback_data="sn:show")]]
     rows.append([InlineKeyboardButton(text="🧪 Только демо" if st["real"] else "💵 Реальные сделки…",
                                       callback_data="sn:demo" if st["real"] else "sn:real")])
+    rows.append([InlineKeyboardButton(text="📚 Уроки истории", callback_data="sn:hist")])
     if st["open"]:
         rows.append([InlineKeyboardButton(text="💸 Продать всё", callback_data="sn:sellall")])
     rows.append([InlineKeyboardButton(text=("🔕 Без уведомлений о демо" if st["notify"] else "🔔 Уведомлять о демо"),
@@ -988,6 +1036,10 @@ def register(b: ArbitrageBot) -> None:
         sn = b.sniper
         args = (message.text or "").split()[1:]
         head = args[0].lower() if args else ""
+        if head in ("history", "история", "hist"):
+            await b._answer(message, sn.hist.text(), InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="🎯 Снайпер", callback_data="sn:show")]]))
+            return
         if head and not b.is_owner(uid):
             await message.answer("⛔ Менять настройки снайпера может только владелец.")
             return
@@ -1034,6 +1086,11 @@ def register(b: ArbitrageBot) -> None:
         parts = (cb.data or "").split(":")
         action = parts[1] if len(parts) > 1 else "show"
         chat = cb.message.chat.id if cb.message else uid
+        if action == "hist":
+            await cb.answer()
+            await b._send(chat, sn.hist.text(), InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="🎯 Снайпер", callback_data="sn:show")]]))
+            return
         if action == "realyes":
             if not is_main_owner(b, uid):
                 await cb.answer("Это включает только главный владелец", show_alert=True)

@@ -53,23 +53,56 @@ def install() -> bool:
             return None
         return orig_fn(cls, *args, _types_namespace=_types_namespace, force=force, **kwargs)
 
+    meta_new = _defer_methods()
     BaseModel.model_rebuild = classmethod(lazy)
     try:
         import aiogram.types
+        import aiogram.methods
         del aiogram  # нужен только сам импорт
     except Exception as e:  # pragma: no cover
         log.warning("Лёгкий aiogram: ошибка импорта (%s) — гружу обычный", e)
         BaseModel.model_rebuild = orig
+        _undefer(meta_new)
         for k in [k for k in sys.modules if k == "aiogram" or k.startswith("aiogram.")]:
             del sys.modules[k]
         return False
     finally:
         BaseModel.model_rebuild = orig
+        _undefer(meta_new)
     if not self_check():
         rebuild_all()
         return False
     _installed = True
     return True
+
+
+def _defer_methods():
+    """v54: методы API (SendMessage, AnswerCallbackQuery… — их ~170) aiogram собирает сразу при импорте, и каждый
+    тянет за собой схемы всех связанных типов (Message → чат → пользователь → …) — это ещё ~60 МБ. На время импорта
+    классы из aiogram.methods получают defer_build=True: схема метода строится при первом вызове (боту нужно ~10)."""
+    try:
+        from pydantic._internal._model_construction import ModelMetaclass
+        orig = ModelMetaclass.__dict__["__new__"]
+    except Exception as e:  # pragma: no cover - другая версия pydantic
+        log.info("Лёгкие методы aiogram не включились: %s", e)
+        return None
+
+    def new(mcs, cls_name, bases, namespace, *args, **kwargs):
+        if str(namespace.get("__module__", "")).startswith("aiogram.methods."):
+            cfg = dict(namespace.get("model_config") or {})
+            cfg["defer_build"] = True
+            namespace["model_config"] = cfg
+        return orig(mcs, cls_name, bases, namespace, *args, **kwargs)
+
+    ModelMetaclass.__new__ = new
+    return orig
+
+
+def _undefer(orig) -> None:
+    if orig is None:
+        return
+    from pydantic._internal._model_construction import ModelMetaclass
+    ModelMetaclass.__new__ = orig
 
 
 SAMPLE = {
@@ -86,10 +119,15 @@ SAMPLE = {
 def self_check() -> bool:
     """Модели достраиваются при первом использовании? Разбираем апдейт с сообщением, файлом и кнопкой."""
     try:
-        from aiogram.types import Update
+        from aiogram.methods import AnswerCallbackQuery, SendMessage
+        from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Update
         u = Update.model_validate(SAMPLE)
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="a", callback_data="b")]])
+        m = SendMessage(chat_id=1, text="x", reply_markup=kb)
         return (u.message.text == "/start" and u.message.document.file_name == "bot_state.json.gz"
-                and u.message.reply_markup.inline_keyboard[0][0].callback_data == "b")
+                and u.message.reply_markup.inline_keyboard[0][0].callback_data == "b"
+                and m.reply_markup.inline_keyboard[0][0].callback_data == "b"
+                and AnswerCallbackQuery(callback_query_id="1").callback_query_id == "1")
     except Exception as e:
         log.warning("Лёгкий aiogram: проверка не прошла (%s) — собираю все модели как обычно", e)
         return False

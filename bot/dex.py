@@ -26,7 +26,9 @@ log = logging.getLogger(__name__)
 
 DEX_API = "https://api.dexscreener.com"
 RUG_API = "https://api.rugcheck.xyz/v1"
+GT_API = "https://api.geckoterminal.com/api/v2"  # история свечей пула (бесплатно, без ключа, до ~6 месяцев назад)
 CACHE_SEC = 30
+CACHE_MAX = 120  # v54: ответы целиком (поиск — до 30 пар) — держим немного и выкидываем просроченные
 TIMEOUT = aiohttp.ClientTimeout(total=15)
 SOL_ADDRESS_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 EVM_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
@@ -268,8 +270,9 @@ class DexClient:
         return n
 
     async def _get(self, url: str, ttl: float = CACHE_SEC):
+        now = time.time()
         cached = self._cache.get(url)
-        if cached and time.time() - cached[0] < ttl:
+        if cached and now < cached[0]:
             return cached[1]
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(headers={"User-Agent": "ai-casher-bot/1.0"})
@@ -285,11 +288,29 @@ class DexClient:
                     data = await r.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             raise DexError(f"нет связи: {type(e).__name__}") from None
-        self._cache[url] = (time.time(), data)
-        if len(self._cache) > 300:
-            for k in sorted(self._cache, key=lambda k: self._cache[k][0])[:100]:
-                self._cache.pop(k, None)
+        self._cache[url] = (now + ttl, data)  # храним срок годности: просроченное выкидываем, а не копим
+        if len(self._cache) > CACHE_MAX // 2:
+            for k in [k for k, v in self._cache.items() if v[0] <= now]:
+                del self._cache[k]
+            if len(self._cache) > CACHE_MAX:
+                for k in sorted(self._cache, key=lambda k: self._cache[k][0])[:len(self._cache) - CACHE_MAX]:
+                    del self._cache[k]
         return data
+
+    async def ohlcv(self, pool: str, before: float, limit: int = 30, chain: str = "solana") -> list[list[float]]:
+        """Часовые свечи пула из GeckoTerminal: [[время, open, high, low, close, объём], …] по возрастанию времени,
+        до момента before. Нужны, чтобы разобрать прошлую новость: что было с ценой через 1, 6 и 24 часа."""
+        url = (f"{GT_API}/networks/{chain}/pools/{pool}/ohlcv/hour?aggregate=1&limit={int(limit)}"
+               f"&before_timestamp={int(before)}&currency=usd&token=base")
+        data = await self._get(url, ttl=3600)
+        rows = ((((data or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list")) or []
+        out = []
+        for r in rows:
+            try:
+                out.append([float(x) for x in r[:6]])
+            except (TypeError, ValueError):
+                continue
+        return sorted(out)
 
     async def search(self, query: str) -> list[Pair]:
         data = await self._get(f"{self.dex_base}/latest/dex/search?q={quote(query.strip())}")

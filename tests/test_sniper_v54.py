@@ -6,6 +6,7 @@ import asyncio
 import time
 
 from bot import sniper as snm
+from bot import sniper_history as shm
 from bot.dex import Pair
 from tests.test_ai_flow import buttons, press
 from tests.test_telegram_flow import send
@@ -227,7 +228,7 @@ def test_news_to_token_queue(bot_env):
 
     async def search(q):
         calls.append(q)
-        return [pair(liq=300_000), pair(mint=COPY, liq=8_000)]
+        return [pair(liq=300_000, symbol=q), pair(mint=COPY, liq=8_000, symbol=q)]
 
     b.dex.search = search
     b.news.known = lambda: {"BONK"}
@@ -238,8 +239,10 @@ def test_news_to_token_queue(bot_env):
     n = len(calls)
     run(sn.process_news([ev]))  # тот же тикер в течение 6 часов не ищем снова
     assert len(calls) == n
+    q = len(sn.st["queue"])
     run(sn.process_news([{"title": "$PEPE exploit drains pool", "cat": "hack", "old": False}]))
-    assert len(calls) == n  # плохие новости не покупаем
+    assert len(sn.st["queue"]) == q and sn.st["skips"][-1]["why"].startswith("плохая новость")  # не покупаем…
+    assert MINT in sn.hist.st["track"]  # …но смотрим, что будет с ценой (учёба)
 
 
 def test_news_name_only_needs_ai(bot_env):
@@ -351,3 +354,131 @@ def test_demos_row_doctor_and_state_restore(bot_env):
     assert any("снайпер" in x for x in demo_report.enable_all(b)) and b.sniper.st["on"]
     assert not b.sniper.st["real"]
     assert "/sniper" in b.sniper.short_line()
+
+
+# --- 📚 история: прошлые новости, «выстрелы», уроки ----------------------------------------------------------------
+
+
+def test_classify_news_kinds():
+    assert shm.classify("Trump launches official $TRUMP meme coin on Solana") == "launch"
+    assert shm.classify("Binance Will List dogwifhat (WIF)") == "listing"
+    assert shm.classify("Coinbase adds BONK to listing roadmap") == "listing"
+    assert shm.classify("TRUMP holders invited to dinner with the president") == "event"
+    assert shm.classify("Elon Musk tweets about a frog") == "mention"
+    assert shm.classify("Team behind $LIBRA accused of rug pull, insiders cashed out") == "scam"
+    assert shm.classify("Weather is fine") == "other"
+
+
+def test_candle_result_from_hourly_candles():
+    t = 1_700_000_000
+    h0 = t - t % 3600
+    candles = [[h0 - 3600, 1, 1, 1, 1, 0], [h0, 1.0, 1.5, 0.9, 1.4, 0]]
+    candles += [[h0 + i * 3600, 1.4, 3.2 if i == 3 else 1.6, 1.2, 2.0 if i < 6 else 0.5, 0] for i in range(1, 30)]
+    r = shm.candle_result(sorted(candles), t)
+    assert r["p0"] == 1.0 and r["1h"] == 40.0 and r["6h"] == 100.0 and r["24h"] == -50.0
+    assert r["max"] == 220.0 and r["late_min"] == 0
+    # токена ещё не было в момент новости — считаем от первой свечи и пишем опоздание
+    later = [[h0 + 7200, 2.0, 2.5, 1.9, 2.2, 0], [h0 + 10800, 2.2, 2.4, 2.0, 2.1, 0]]
+    r2 = shm.candle_result(later, t)
+    assert r2["p0"] == 2.0 and r2["late_min"] >= 60
+    assert shm.candle_result([], t) is None
+
+
+def test_past_news_backfill_by_candles(bot_env):
+    b, _ = bot_env
+    sn = b.sniper
+    now = time.time()
+    t_news = now - 3 * 86400
+    h0 = t_news - t_news % 3600
+    candles = [[h0 + i * 3600, 1.0, 2.0 if i == 2 else 1.1, 0.9, 1.5 if i < 10 else 0.6, 0] for i in range(0, 30)]
+    asked = []
+
+    async def search(q):
+        return [pair(liq=300_000)]
+
+    async def ohlcv(pool, before, limit=30, chain="solana"):
+        asked.append((pool, before))
+        return candles
+
+    b.dex.search = search
+    b.dex.ohlcv = ohlcv
+    b.news.known = lambda: set()
+    # старая новость из ленты: не торгуем, а ставим в разбор
+    run(sn.process_news([{"title": "Binance will list $WIF", "t": t_news, "old": True, "cat": "listing_major"}], now))
+    assert not sn.st["queue"] and sn.hist.st["past_q"][0]["term"] == "WIF"
+    res = run(sn.hist.past_step(now))
+    assert res and res["max"] == 100.0 and asked and asked[0][1] <= t_news + 25 * 3600
+    st = sn.hist.kind_stats("listing")
+    assert st["n"] == 1 and st["max"] == 100.0 and sn.hist.st["past_done"] == 1
+    assert "WIF" in sn.hist.text() and "Учебник" in sn.hist.text()
+
+
+def test_archive_backfill_runs_once(bot_env):
+    b, _ = bot_env
+    sn = b.sniper
+    now = time.time()
+    b.news.known = lambda: set()
+    b.news.st["events"] = [{"title": "Coinbase adds $BONK and $WIF", "t": now - 5 * 3600, "seen": now - 5 * 3600}]
+    b.news.headlines = [{"title": "Kanye launches $YZY token", "t": now - 30 * 86400, "src": "x"}]
+    assert sn.hist.backfill_archive(now) >= 3
+    assert sn.hist.backfill_archive(now) == 0  # второй раз — ничего
+    assert {"BONK", "WIF", "YZY"} <= {q["term"] for q in sn.hist.st["past_q"]}
+
+
+def test_live_tracking_books_after_24h(bot_env):
+    b, _ = bot_env
+    sn = b.sniper
+    state = wire(b)
+    now = time.time()
+    sn.hist.track(pair(price=1.0), "mention", now - 25 * 3600, "Elon tweets $WIF", now)
+    state["pair"] = pair(price=0.4)
+    assert run(sn.hist.measure(now)) == 1 and not sn.hist.st["track"]
+    s = sn.hist.kind_stats("mention")
+    assert s["n"] == 1 and s["24h"] == -60.0 and s["dumped"] == 1.0
+
+
+def test_pump_looks_for_news_before(bot_env):
+    b, _ = bot_env
+    sn = b.sniper
+    now = time.time()
+    sn.hist.note_title("Popular streamer shills $MOO hippo token", now - 3 * 3600)
+    rec = sn.hist.pump_seen("MOO", 80, now)
+    assert rec["news"] and rec["lag_min"] >= 100
+    assert sn.hist.pump_seen("MOO", 90, now) is None  # тот же «выстрел» не считаем дважды
+    assert sn.hist.pump_seen("ZZZ", 70, now)["news"] is None
+    assert "перед 1 из них была новость" in sn.hist.pump_line()
+    # через Пульс: кандидат +60% за час тоже проверяется
+    offer(b, f={"chg1h": 60.0})
+    assert sn.hist.st["pumps"][0] == 3
+
+
+def test_learned_kind_moves_score(bot_env):
+    b, _ = bot_env
+    h = b.sniper.hist
+    assert h.kind_points("launch")[0] < 0 and "урок" in h.kind_points("launch")[1]  # учебник: запуски — обвал
+    for _ in range(6):
+        h._book("listing", {"1h": 20.0, "6h": 30.0, "24h": 10.0, "max": 60.0}, "X", "t", time.time(), "past")
+    pts, why = h.kind_points("listing")
+    assert pts == 10 and "6 случаев" in why
+    for _ in range(6):
+        h._book("mention", {"1h": -5.0, "6h": -40.0, "24h": -60.0, "max": 5.0}, "Y", "t", time.time(), "past")
+    assert h.kind_points("mention")[0] == -12
+    base = {"liq": 80_000, "smart": 1, "bs": 1.5, "age_h": 3, **GOOD_SEC}
+    good = snm.assess({**base, "kind_pts": [10, "x"]})
+    bad = snm.assess({**base, "kind_pts": [-12, "y"]})
+    assert good["raw"] - bad["raw"] == 22
+    assert "Урок истории" in h.ai_hint("launch") and "Факты бота" in h.ai_hint("listing")
+
+
+def test_history_command_and_button(bot_env):
+    b, session = bot_env
+
+    async def flow():
+        await send(b, "/sniper history")
+        assert "Снайпер учится на истории" in session.sent[-1][1] and "TRUMP" in session.sent[-1][1]
+        await send(b, "/sniper")
+        assert "sn:hist" in buttons(session.markups[-1])
+        await press(b, "sn:hist")
+        assert "Учебник" in session.sent[-1][1]
+
+    run(flow())
