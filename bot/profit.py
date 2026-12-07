@@ -269,6 +269,22 @@ def collect(b, now: float | None = None) -> list[dict]:
             out.append(_engine("news_demo", "📰", "Сделки по новостям — демо", "demo", "cex", "/newstrade", rets, first,
                                now, "news", 1.0, 6, bool(nt.st.get("on", True))))
 
+    def sniper_trades(live: bool):
+        sn = getattr(b, "sniper", None)
+        if sn is None:
+            return
+        closed = [c for c in sn.st.get("closed") or [] if bool(c.get("live")) == live]
+        if not closed and not (live and sn.st.get("real")):
+            return
+        rets = [float(c["pct"]) for c in closed]
+        first = closed[0].get("closed") if closed else None
+        if live:
+            out.append(_engine("sniper_real", "🎯", "Снайпер мемкоинов — настоящие деньги", "real", "sol", "/sniper", rets,
+                               first, now, None, 0.1, 6, bool(sn.st.get("real"))))
+        else:
+            out.append(_engine("sniper_demo", "🎯", "Снайпер мемкоинов — демо", "demo", "sol", "/sniper", rets, first, now,
+                               None, 0.1, 6, bool(sn.st.get("on", True))))
+
     def mirror():
         mr = b.mentors.live.mirror.st
         bk = mr["books"].get("smart") or {}
@@ -281,7 +297,8 @@ def collect(b, now: float | None = None) -> list[dict]:
                      ("мемы демо", meme_demo), ("мемы", meme_real), ("тренировка", train), ("арбитраж", arb),
                      ("пульс", pulse), ("повтор стримеров", mirror),
                      ("спред", lambda: spread_runs(True)), ("спред тест", lambda: spread_runs(False)),
-                     ("новости", lambda: news_trades(True)), ("новости демо", lambda: news_trades(False))):
+                     ("новости", lambda: news_trades(True)), ("новости демо", lambda: news_trades(False)),
+                     ("снайпер", lambda: sniper_trades(True)), ("снайпер демо", lambda: sniper_trades(False))):
         _part(fn, name)
     out.sort(key=lambda e: (ORDER[e["verdict"]], -e["day_pct"], -e["n"]))
     return out

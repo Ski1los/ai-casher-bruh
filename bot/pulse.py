@@ -224,6 +224,7 @@ class Pulse:
         self.gmgn = gmgn if gmgn is not None else GmgnClient()
         self._sec_cache: dict[str, tuple[float, dict | None]] = {}
         self.busy = False
+        self.on_picks = None  # 🎯 снайпер (bot/sniper.py): новые кандидаты уходят ему на проверку и сделку
 
     # --- состояние --------------------------------------------------------------------------
 
@@ -437,11 +438,19 @@ class Pulse:
             st["seq"] += 1
             st["picks"][mint] = pick
             added.append(pick)
+            pick["_g"] = {k: g.get(k) for k in ("mint_ok", "freeze_ok") if g.get(k) is not None}
         if no_gmgn and not self.gmgn.configured:  # без GMGN — хотя бы риск по RugCheck для части токенов
             for mint in no_gmgn[:6]:
                 chk = await self.token_check(mint, now)
                 if chk and chk.get("rug") is not None:
                     st["picks"][mint]["f"]["rug"] = round(chk["rug"], 3)
+        offers = [{"mint": p["mint"], "symbol": p["symbol"], "who": p["who"], "f": {**p["f"], **p.pop("_g")}}
+                  for p in added]
+        if self.on_picks is not None and offers:
+            try:
+                self.on_picks(offers)
+            except Exception:
+                log.exception("Пульс → снайпер")
         for pick in added:
             events += self._open_books(pick, now)
         self._changed()

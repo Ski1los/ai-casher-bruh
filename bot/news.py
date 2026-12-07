@@ -979,6 +979,12 @@ class News:
                 msgs += await trader.process(new, now)
             except Exception:
                 log.exception("Торговля по новостям")
+        sniper = getattr(self.b, "sniper", None)  # 🎯 мемкоины из новости: тикер → токен на Solana → проверки → сделка
+        if sniper is not None and new:
+            try:
+                await sniper.process_news(new, now)
+            except Exception:
+                log.exception("Снайпер: новости")
         return msgs
 
     def _alerts(self, new: list[dict], storm: str | None, now: float) -> list[str]:
