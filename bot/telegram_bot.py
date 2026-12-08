@@ -29,7 +29,7 @@ from aiogram.types import (
     WebAppInfo,
 )
 
-from . import (autonomy, copy_ui, council, demo_report, extras_ui, failover, feed, meme_ui, market_ui, mentors_ui, news, news_ui,
+from . import (autonomy, capital, copy_ui, council, demo_report, extras_ui, failover, feed, meme_ui, market_ui, mentors_ui, news, news_ui,
                news_trade, notify, traffic, opps_ui, profit_ui, pulse_ui, savings, sniper, spread, trading_ui,
                transfers, updater, users_ui)
 from .copytrade import CopyTrader
@@ -560,6 +560,10 @@ class ArbitrageBot:
         # состояние — в copy.st["savings"]
         self.savings = savings.Savings(self)
         self.trader.savings = self.savings
+        # 🛡 щит капитала: общий пол для всех способов, размер сделок по запасу, пауза после плохого дня
+        # (bot/capital.py); состояние — в trader.state.capital
+        self.capital = capital.Capital(self)
+        self.trader.capital = self.capital
         # 📶 учёт трафика: бесплатный Render даёт 5 ГБ в месяц на всё — бот меряет и сам экономит (bot/traffic.py)
         self.traffic = traffic.Traffic(self)
         traffic.install(self.traffic)
@@ -990,6 +994,7 @@ class ArbitrageBot:
             "max_trade_usd": s.max_trade_usd,
             "daily_trades_limit": s.daily_trades,
             "daily_loss_limit_usd": s.daily_loss_usd,
+            "capital_shield": self.capital.status_dict(),
             "autotrade_min_profit_pct": s.auto_min_profit_percent,
             "today": {"trades": t.state.day_trades, "pnl_usd": round(t.state.day_pnl_usd, 4)},
             "balances": t.balances_for_ai(),
@@ -1131,6 +1136,9 @@ class ArbitrageBot:
         savings_line = self.savings.short_line()
         if savings_line:
             parts.append(savings_line)
+        capital_line = self.capital.short_line()
+        if capital_line:
+            parts.append(capital_line)
         parts.append(self.autonomy.summary_line())
         traffic_line = self.traffic.short_line()
         if traffic_line:
@@ -1625,6 +1633,7 @@ class ArbitrageBot:
         transfers.register(self)
         spread.register(self)
         savings.register(self)
+        capital.register(self)
         news_ui.register(self)
         sniper.register(self)
         traffic.register(self)
@@ -1898,8 +1907,9 @@ class ArbitrageBot:
         while True:
             if self.trader.working:
                 try:
-                    await self.trader.portfolio()
+                    msgs = await capital.refresh(self)  # баланс для графика + 🛡 щит капитала
                     self.save_trading()
+                    await capital.tell(self, msgs)
                 except Exception:
                     log.exception("Не удалось записать стоимость портфеля")
             await self.traffic.sleep(15 * 60, cap=4)  # 📶 в экономии трафика — реже
@@ -2065,6 +2075,7 @@ class ArbitrageBot:
                     BotCommand(command="scalp", description="🎯 Режим $5: состояние и сделки"),
                     BotCommand(command="spread", description="⚖️ Спред-арбитраж: купить дешевле → продать дороже"),
                     BotCommand(command="savings", description="💰 Копилка: проценты на свободные USDT"),
+                    BotCommand(command="capital", description="🛡 Щит капитала: не дать слить депозит"),
                     BotCommand(command="transfer", description="🔁 Перевод монет между биржами (с проверкой)"),
                     BotCommand(command="lab", description="🧪 Лаборатория: стратегии вживую"),
                     BotCommand(command="copy", description="🐋 Копитрейдинг: умные кошельки"),

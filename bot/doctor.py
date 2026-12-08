@@ -213,6 +213,14 @@ async def run_doctor(b: ArbitrageBot) -> list[Check]:
                         f"${s.daily_loss_usd:g} убытка в день, {s.daily_trades:g} сделок в день"))
     if t.state.paused_reason:
         checks.append(Check("Торговля", "Пауза", "warn", t.state.paused_reason))
+    cap = getattr(b, "capital", None)
+    if cap is not None:
+        d = cap.status_dict(now)
+        lv = d["level"]
+        text = (f"{d['icon']} {d['level_text']}" + (f": капитал ${d['equity']:g}, пол ${d['floor']:g}"
+                                                     if d["invested"] else "") + " · /capital")
+        checks.append(Check("Торговля", "🛡 Щит капитала", "warn" if lv in ("stop", "pause", "off") else
+                            "ok" if lv in ("ok", "careful") else "info", text))
     sc = b.scalper
     checks.append(Check("Торговля", "Режим $5", "ok" if sc.on else "info",
                         f"включён: {sc.last_reason or 'запускается'}" if sc.on else
