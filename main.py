@@ -20,7 +20,7 @@ from aiogram.utils.token import TokenValidationError
 
 from bot import failover
 from bot.cloud import cloud_port, serve_problem_forever, set_status
-from bot.config import allowed_user_ids, load_settings, telegram_token
+from bot.config import allowed_user_ids, load_settings, telegram_token, token_hint
 from bot.telegram_bot import DATA_DIR, ArbitrageBot
 
 NO_TOKEN_STEPS = [
@@ -37,6 +37,13 @@ BAD_TOKEN_STEPS = [
     "<b>Save Changes</b>.",
     "Через 1–2 минуты обнови эту страницу.",
 ]
+
+
+def bad_token_text(token: str) -> str:
+    return ("Telegram отклонил токен (" + token_hint(token) + ").\n"
+            "Проверь TELEGRAM_BOT_TOKEN: на Render — Environment, на запасном хостинге — файл .env. "
+            "Проще всего скопировать его из Render (там он рабочий). Revoke в @BotFather НЕ нажимай — "
+            "тогда старый токен перестанет работать и на Render.")
 
 
 def fail(title: str, steps: list[str], console: str) -> None:
@@ -75,11 +82,12 @@ def main() -> None:
             bot = ArbitrageBot(token, load_settings(), allowed_user_ids())
         except TokenValidationError:
             fail("TELEGRAM_BOT_TOKEN неправильного вида", BAD_TOKEN_STEPS,
-                 "TELEGRAM_BOT_TOKEN неправильного вида: должен быть как 123456789:AA... (скопируй у @BotFather).")
+                 "TELEGRAM_BOT_TOKEN неправильного вида: должен быть как 123456789:AA... (скопируй у @BotFather). "
+                 "Сейчас: " + token_hint(token) + ".")
             return
         except TelegramUnauthorizedError:
             fail("Telegram отклонил токен", BAD_TOKEN_STEPS,
-                 "Telegram отклонил токен. Проверь TELEGRAM_BOT_TOKEN (скопируй заново у @BotFather).")
+                 bad_token_text(token))
             return
         except KeyboardInterrupt:
             print("\nБот остановлен.")
@@ -92,7 +100,7 @@ def main() -> None:
             return
         except TelegramUnauthorizedError:
             fail("Telegram отклонил токен", BAD_TOKEN_STEPS,
-                 "Telegram отклонил токен. Проверь TELEGRAM_BOT_TOKEN (скопируй заново у @BotFather).")
+                 bad_token_text(token))
             return
         if not bot.yielded:
             return
