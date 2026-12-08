@@ -168,8 +168,27 @@ def load_settings() -> Settings:
     )
 
 
+# Невидимые символы, которые телефон иногда добавляет при копировании (пробел нулевой ширины, BOM, неразрывный пробел…)
+_INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u200e\u200f\u2060\ufeff\u00a0"), None)
+
+
 def telegram_token() -> str:
-    return os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    """Токен из окружения/.env, очищенный от типичного мусора при копировании с телефона:
+    невидимые символы, кавычки и <>, приставка «bot» (из ссылок вида api.telegram.org/bot123:AA…)."""
+    t = os.getenv("TELEGRAM_BOT_TOKEN", "").translate(_INVISIBLE).strip().strip("'\"`<>«»").strip()
+    if t[:3].lower() == "bot" and t[3:4].isdigit():
+        t = t[3:]
+    return t
+
+
+def token_hint(token: str) -> str:
+    """Безопасная подсказка для консоли: номер бота (он публичный) и длина секретной части — сам секрет не показываем."""
+    left, _, right = token.partition(":")
+    odd = sum(1 for c in right if not (c.isascii() and (c.isalnum() or c in "_-")))
+    hint = f"номер бота {left if left.isdigit() else '?'}, длина секретной части {len(right)} (у настоящего токена 35)"
+    if odd:
+        hint += f", посторонних символов: {odd} (русские буквы вместо латинских, пробелы, точки…)"
+    return hint
 
 
 def allowed_user_ids() -> list[int]:
