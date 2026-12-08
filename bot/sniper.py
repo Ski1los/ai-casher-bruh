@@ -37,6 +37,12 @@
 разбор прошлых новостей по свечам GeckoTerminal, наблюдение 24 ч за каждым токеном из новости и поиск новости перед
 каждым «выстрелом». Выученное по типам новостей двигает оценку (−12…+10) и подсказывает ИИ.
 
+⚡ v57 — активнее и с ИИ-судьёй (bot/meme_ai.py): до 5 кандидатов проверяются одновременно (цены — одним запросом),
+до 6 демо-позиций и 30 сделок в день. Токен, прошедший правила, оценивает быстрый бесплатный ИИ (Groq ≈0.5 с, дальше
+Cerebras, Cloudflare, GigaChat…): уверенное «нет» — запрет, «скорее нет» −8, «да» +6. Правила главнее ИИ, порог он не
+опускает; «да» без пользы по фактам перестаёт давать баллы. /mc адрес|ссылка|$ТИКЕР — та же проверка любого токена по
+просьбе, с кнопкой купить (демо; реал — только если «вручную» сдало экзамен на демо и включён /sniper real).
+
 Честно: большинство мемкоинов падает до нуля. Снайпер не обещает прибыль — он отсеивает то, что видно по цифрам
 (ловушки, rug, копии, поздний вход), режет убытки и показывает, работает ли это, на виртуальных деньгах.
 """
@@ -55,6 +61,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from . import sniper_exits as sx
+from .meme_ai import BONUS, BUY_CONF, NEAR, PENALTY, VETO_CONF, MemeJudge, new_stats
 from .sniper_history import History, classify
 
 if TYPE_CHECKING:
@@ -77,11 +84,11 @@ RUG_LIQ_DROP = 0.5
 HOLD_SEC = 6 * 3600
 SEEN_SEC = 6 * 3600
 QUEUE_MAX = 30
-PER_STEP = 3                  # сколько кандидатов проверяем за шаг (Jupiter без ключа — 30 запросов в минуту)
+PER_STEP = 5                  # кандидатов за шаг, проверяются одновременно (Jupiter без ключа — 30 запросов в минуту)
 NEWS_TERMS_PER_TICK = 3
 TERM_SEEN_SEC = 6 * 3600
-MAX_OPEN = 4
-DAY_MAX = 20
+MAX_OPEN = 6                  # v57: активнее на демо (реал — по-прежнему не больше 2 позиций)
+DAY_MAX = 30
 DEMO_START = 20.0
 DEMO_SHARE = 0.2
 DEMO_MIN, DEMO_MAX = 1.0, 5.0
@@ -110,8 +117,8 @@ TUNE_EVERY = 6 * 3600
 
 SRC_TEXT = {"news": "новость", "trend": "тренд GMGN", "new": "New Pairs", "stretch": "Final Stretch",
             "migrated": "Migrated", "smart": "умные деньги", "kol": "KOL", "callout": "колл", "promo": "реклама DexScreener",
-            "stream": "стример", "insider": "инсайд-чат", "tracker": "трекер кошельков"}
-SRC_ORDER = ("news", "smart", "kol", "callout", "stream", "insider", "tracker", "migrated", "stretch", "new", "trend",
+            "stream": "стример", "insider": "инсайд-чат", "tracker": "трекер кошельков", "manual": "вручную"}
+SRC_ORDER = ("manual", "news", "smart", "kol", "callout", "stream", "insider", "tracker", "migrated", "stretch", "new", "trend",
              "promo")  # главный источник сделки (по нему экзамен) — самый информативный из найденных
 
 
@@ -141,10 +148,12 @@ BLOCK_TEXT = {
     "rugcheck": "опасные риски RugCheck",
     "learned": "признак из стоп-листа, выученного Пульсом (доказанно теряет)",
     "unrelated": "ИИ: новость не об этом токене",
+    "ai_veto": "ИИ-судья уверенно против",
     "bad_news": "плохая новость (скам, взлом, иск)",
     "price": "нет цены",
 }
 
+MINT_RE = re.compile(r"(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]{32,44}(?![1-9A-HJ-NP-Za-km-z])")
 CASHTAG_RE = re.compile(r"\$([A-Za-z][A-Za-z0-9]{1,11})\b")
 TICKER_RE = re.compile(r"\b([A-Z][A-Z0-9]{2,9})\b")
 TICKER_STOP = {
@@ -163,7 +172,8 @@ def new_state() -> dict:
             "queue": [], "seen": {}, "terms": {}, "srcs": {}, "bands": {}, "why": {}, "min_score": MIN_SCORE,
             "day": ["", 0, 0.0, 0.0, DEMO_START], "streak": 0, "real_usd": REAL_USD, "reverted": "", "checked": 0,
             "found": 0, "last_step": 0.0, "notes": [], "exit": dict(sx.DEFAULT_EXIT), "paths": [], "after": {},
-            "tune": {}, "pause_until": 0.0, "pause_why": "", "sol": [], "dstreak": 0}
+            "tune": {}, "pause_until": 0.0, "pause_why": "", "sol": [], "dstreak": 0, "ai": new_stats(),
+            "ai_shadow": {}}
 
 
 def _short(mint: str) -> str:
@@ -302,6 +312,9 @@ def assess(f: dict, chain: dict | None = None, rt: float | None = None, src_avg:
         from .pulse import passes
         if not passes("learned", f, avoid):
             blocks.append("learned")
+    verdict, conf = f.get("ai_verdict"), int(f.get("ai_conf") or 0)
+    if verdict == "skip" and conf >= VETO_CONF:  # 🤖 ИИ-судья может запретить, но не разрешить сверх правил
+        blocks.append("ai_veto")
 
     score = 50.0
 
@@ -362,6 +375,10 @@ def assess(f: dict, chain: dict | None = None, rt: float | None = None, src_avg:
         add(-8, f"уже {f['chg1h']:+.0f}% за час")
     if f.get("ai_related") is True:
         add(10, "ИИ: новость именно об этом токене")
+    if verdict == "skip" and conf < VETO_CONF:
+        add(PENALTY, f"ИИ-судья скорее против ({conf}%)")
+    elif verdict == "buy" and conf >= BUY_CONF and f.get("ai_helps", True):
+        add(BONUS, f"ИИ-судья за ({conf}%)")
     kp = f.get("kind_pts")
     if kp and kp[0]:
         add(float(kp[0]), str(kp[1]))
@@ -396,6 +413,9 @@ class Sniper:
         self.wake = asyncio.Event()  # новость или свежий кандидат — проверить сразу, не дожидаясь шага
         self.last_error: str | None = None
         self.hist = History(self)  # 📚 учёба на прошлых и свежих новостях (bot/sniper_history.py)
+        self.judge = MemeJudge(self)  # 🤖 быстрый бесплатный ИИ — второе мнение по каждому токену (bot/meme_ai.py)
+        self._open_lock = asyncio.Lock()
+        self._prefetch: dict = {}
 
     @property
     def st(self) -> dict:
@@ -510,7 +530,7 @@ class Sniper:
         async with self._lock:
             st["last_step"] = now
             events: list[dict] = []
-            if st["open"] or st["after"]:
+            if st["open"] or st["after"] or self.judge.shadow_due(now):
                 events += await self._manage(now)
             if st["on"]:
                 await self._sol_sample(now)
@@ -528,14 +548,20 @@ class Sniper:
                                                 -max((c.get("f") or {}).get("smart") or 0,
                                                      (c.get("f") or {}).get("smart_buys") or 0)))
                 batch, st["queue"] = st["queue"][:PER_STEP], st["queue"][PER_STEP:]
-                for c in batch:
+                # ⚡ v57: цены всех кандидатов — одним запросом, проверки — одновременно (покупки — по очереди)
+                self._prefetch = {}
+                if self.pause_reason(now) is None and self._limit_why(now) is None:  # в паузу — ни запроса в сеть
                     try:
-                        e = await self._consider(c, now)
-                    except Exception as ex:
-                        log.exception("Снайпер: проверка %s", c.get("symbol"))
-                        self.last_error = f"{type(ex).__name__}: {ex}"[:160]
-                        e = None
-                    if e:
+                        self._prefetch = await self.b.copy._pairs([c["mint"] for c in batch])
+                    except Exception:
+                        self._prefetch = {}
+                res = await asyncio.gather(*(self._consider(c, now) for c in batch), return_exceptions=True)
+                self._prefetch = {}
+                for c, e in zip(batch, res):
+                    if isinstance(e, Exception):
+                        log.error("Снайпер: проверка %s: %r", c.get("symbol"), e)
+                        self.last_error = f"{type(e).__name__}: {e}"[:160]
+                    elif e:
                         events.append(e)
                 self._changed()
             return events
@@ -623,8 +649,10 @@ class Sniper:
         """Свежие цифры: DexScreener (цена, ликвидность, покупки/продажи) + GMGN/RugCheck."""
         from .pulse import Pulse
 
-        pairs = await self.b.copy._pairs([c["mint"]])
-        pair = pairs.get(c["mint"])
+        pair = self._prefetch.get(c["mint"])
+        if pair is None:
+            pairs = await self.b.copy._pairs([c["mint"]])
+            pair = pairs.get(c["mint"])
         if pair is None or not pair.price_usd:
             return {}, None
         old = c.get("f") or {}
@@ -656,27 +684,95 @@ class Sniper:
             return {"ok": False}
         return chain_flags(info)
 
-    async def _ai_related(self, c: dict, pair) -> bool | None:
-        ai = getattr(self.b, "ai", None)
-        if ai is None or not ai.configured or not c.get("news"):
-            return None
-        from .mentors import parse_json
-        age = pair.age_hours() if pair is not None else None
-        msg = [{"role": "system", "content": "Ты проверяешь мемкоины. Отвечай только JSON."},
-               {"role": "user", "content": (
-                   f"Новость: {c['news']}\nТокен на Solana: {pair.symbol} ({pair.name}), возраст "
-                   f"{age if age is None else round(age, 1)} ч, капитализация {_usd(pair.market_cap or pair.fdv)}.\n"
-                   + (f"{self.hist.ai_hint(classify(c['news']))}\n" if self.hist.ai_hint(classify(c["news"])) else "")
-                   + "Эта новость именно об этом токене (а не о другом проекте или копии с тем же тикером)? "
-                   'Ответ: {"related": true|false, "why": "до 80 символов по-русски"}')}]
+    def _block_why(self, a: dict) -> str:
+        k = a["blocks"][0]
+        return BLOCK_TEXT.get(k, k) + (f" (+ ещё {len(a['blocks']) - 1})" if len(a["blocks"]) > 1 else "")
+
+    def _score_why(self, a: dict) -> str:
+        return (f"оценка {a['score']} < {self.st['min_score']}"
+                + (f": {', '.join(a['minus'][:2])}" if a["minus"] else ""))
+
+    async def _evaluate(self, c: dict, now: float) -> dict:
+        """Все проверки без покупки: {"ok", "why", "key", "sym", "src", "f", "pair", "a", "rt", "usd", "live", "ai"}.
+        Порядок — от дешёвого к дорогому: цифры → блокчейн → Jupiter → ИИ-судья (только если правила не против)."""
+        st = self.st
+        mint = c["mint"]
+        src = c["src"][0] if c["src"] else "?"
+        res = {"ok": False, "why": "", "key": "", "sym": c["symbol"], "src": src, "f": {}, "pair": None, "a": None,
+               "rt": None, "usd": 0.0, "live": False, "ai": None}
+
+        def fail(why: str, key: str, **kw) -> dict:
+            res.update(why=why, key=key, **kw)
+            return res
+
+        st["checked"] += 1
+        f, pair = await self._features(c, now)
+        if pair is None:
+            return fail(BLOCK_TEXT["price"], "price")
+        sym = res["sym"] = pair.symbol[:16] or c["symbol"]
+        res.update(f=f, pair=pair)
+        news = c.get("news") or ""
+        kind = classify(news) if news else ""
+        if news:
+            f["kind_pts"] = list(self.hist.kind_points(kind))
+        avoid = list(self.b.pulse.st.get("avoid") or [])
+        pre = assess(f, None, None, self.src_avg(), st["min_score"], avoid)
+        if pre["blocks"]:
+            return fail(self._block_why(pre), pre["blocks"][0], a=pre)
+        chain = await self._chain(mint)
+        pre = assess(f, chain, None, self.src_avg(), st["min_score"], avoid)
+        if pre["blocks"]:
+            return fail(self._block_why(pre), pre["blocks"][0], a=pre)
+        live = self.real_ready() is None and self.passed(src)
+        usd = self._size(live, pre["score"], pair.liquidity_usd)
+        res.update(usd=usd, live=live)
+        sol = await self.b.copy.sol_usd()
+        if not sol:
+            return fail("нет цены SOL", "price", a=pre)
+        rt = None
         try:
-            raw = await asyncio.wait_for(ai.client.chat(msg, max_tokens=120, background=True), 25)
-            data = parse_json(raw)
+            rt = await self.b.meme.roundtrip(mint, int(usd / sol * 1_000_000_000))
         except Exception as e:
-            log.info("Снайпер: ИИ: %s", e)
-            return None
-        v = data.get("related") if isinstance(data, dict) else None
-        return v if isinstance(v, bool) else None
+            text = str(e)
+            if "honeypot" not in text and "нельзя продать" not in text:
+                return fail(f"Jupiter: {text[:100]}", "jupiter", a=pre)
+            f["honeypot"] = True
+        res["rt"] = rt
+        a0 = assess(f, chain, rt, self.src_avg(), st["min_score"], avoid)
+        if a0["blocks"]:
+            return fail(self._block_why(a0), a0["blocks"][0], a=a0)
+        v = None
+        if news or a0["score"] >= st["min_score"] - NEAR:  # заведомо слабый токен ИИ не показываем — бережём лимит
+            v = await self.judge.judge(mint, sym, f, a0, rt, st["min_score"], news,
+                                       self.hist.ai_hint(kind) if news else "", now)
+        res["ai"] = v
+        if news:
+            f["ai_related"] = v.get("related") if v else None
+            if f["ai_related"] is False:
+                return fail(BLOCK_TEXT["unrelated"] + (f": {v['why']}" if v.get("why") else ""), "unrelated", a=a0)
+            if f["ai_related"] is None and c.get("kind") == "name":
+                return fail("в новости только название, а ИИ не ответил — не угадываю", "unrelated", a=a0)
+        if v:
+            f["ai_verdict"], f["ai_conf"], f["ai_helps"] = v["verdict"], v["conf"], self.judge.helps()
+        a = assess(f, chain, rt, self.src_avg(), st["min_score"], avoid)
+        res["a"] = a
+        if "ai_veto" in a["blocks"] and len(a["blocks"]) == 1:
+            self.judge.shadow(mint, sym, pair.price_usd, now)
+            return fail(f"🤖 ИИ-судья ({v.get('by') or 'ИИ'}) против на {v['conf']}%: "
+                        f"{v.get('why') or v.get('risk') or 'без объяснения'}", "ai_veto")
+        if a["blocks"]:
+            return fail(self._block_why(a), a["blocks"][0])
+        if a["score"] < st["min_score"]:
+            return fail(self._score_why(a), "score")
+        res["ok"] = True
+        return res
+
+    def _limit_why(self, now: float) -> str | None:
+        st = self.st
+        d = self._roll_day(now)
+        if len(st["open"]) >= MAX_OPEN or d[1] >= DAY_MAX:
+            return f"лимит: {MAX_OPEN} позиций одновременно или {DAY_MAX} сделок в день"
+        return None
 
     async def _consider(self, c: dict, now: float) -> dict | None:
         st = self.st
@@ -686,72 +782,27 @@ class Sniper:
         st["seen"] = {m: t for m, t in st["seen"].items() if now - t < SEEN_SEC}
         if mint in st["open"]:
             return None
-        d = self._roll_day(now)
-        if len(st["open"]) >= MAX_OPEN or d[1] >= DAY_MAX:
-            self._skip(sym, f"лимит: {MAX_OPEN} позиции одновременно или {DAY_MAX} сделок в день", now, src, "limit")
+        why = self._limit_why(now)
+        if why:
+            self._skip(sym, why, now, src, "limit")
             return None
         why_pause = self.pause_reason(now)
         if why_pause:
             self._skip(sym, why_pause, now, src, "pause")
             return None
-        st["checked"] += 1
-        f, pair = await self._features(c, now)
-        if pair is None:
-            self._skip(sym, BLOCK_TEXT["price"], now, src, "price")
+        r = await self._evaluate(c, now)
+        if not r["ok"]:
+            self._skip(r["sym"], r["why"], now, src, r["key"])
             return None
-        sym = pair.symbol[:16] or sym
-        if c.get("news"):
-            f["kind_pts"] = list(self.hist.kind_points(classify(c["news"])))
-        avoid = list(self.b.pulse.st.get("avoid") or [])
-        pre = assess(f, None, None, self.src_avg(), st["min_score"], avoid)
-        if pre["blocks"]:
-            return self._reject(sym, pre, now, src)
-        chain = await self._chain(mint)
-        pre = assess(f, chain, None, self.src_avg(), st["min_score"], avoid)
-        if pre["blocks"]:
-            return self._reject(sym, pre, now, src)
-        live = src_ok = False
-        why_demo = self.real_ready()
-        if why_demo is None:
-            src_ok = self.passed(src)
-            live = src_ok
-        usd = self._size(live, pre["score"], pair.liquidity_usd)
-        sol = await self.b.copy.sol_usd()
-        if not sol:
-            self._skip(sym, "нет цены SOL", now, src, "price")
-            return None
-        try:
-            rt = await self.b.meme.roundtrip(mint, int(usd / sol * 1_000_000_000))
-        except Exception as e:
-            text = str(e)
-            if "honeypot" in text or "нельзя продать" in text:
-                f["honeypot"] = True
-                rt = None
-            else:
-                self._skip(sym, f"Jupiter: {text[:100]}", now, src, "jupiter")
+        async with self._open_lock:  # проверки шли одновременно — покупки строго по очереди, с перепроверкой лимитов
+            why = self._limit_why(now) or ("уже куплен" if mint in st["open"] else None)
+            if why:
+                self._skip(r["sym"], why, now, src, "limit")
                 return None
-        if c.get("news"):
-            f["ai_related"] = await self._ai_related(c, pair)
-            if f["ai_related"] is False:
-                self._skip(sym, BLOCK_TEXT["unrelated"], now, src, "unrelated")
-                return None
-            if f["ai_related"] is None and c.get("kind") == "name":
-                self._skip(sym, "в новости только название, а ИИ не ответил — не угадываю", now, src, "unrelated")
-                return None
-        a = assess(f, chain, rt, self.src_avg(), st["min_score"], avoid)
-        if not a["ok"]:
-            return self._reject(sym, a, now, src)
-        return await self._open(c, f, pair, a, rt or 0.0, usd, live, now, src)
-
-    def _reject(self, sym: str, a: dict, now: float, src: str) -> None:
-        if a["blocks"]:
-            k = a["blocks"][0]
-            self._skip(sym, BLOCK_TEXT.get(k, k) + (f" (+ ещё {len(a['blocks']) - 1})" if len(a["blocks"]) > 1 else ""),
-                       now, src, k)
-        else:
-            self._skip(sym, f"оценка {a['score']} < {self.st['min_score']}"
-                       + (f": {', '.join(a['minus'][:2])}" if a["minus"] else ""), now, src, "score")
-        return None
+            live, usd = r["live"], r["usd"]
+            if live and self.real_ready() is not None:
+                live, usd = False, self._size(False, r["a"]["score"], r["pair"].liquidity_usd)
+            return await self._open(c, r["f"], r["pair"], r["a"], r["rt"] or 0.0, usd, live, now, src, r["ai"])
 
     def equity(self) -> float:
         st = self.st
@@ -780,7 +831,7 @@ class Sniper:
         return max(0.5 if live else DEMO_MIN, round(usd, 2))
 
     async def _open(self, c: dict, f: dict, pair, a: dict, rt: float, usd: float, live: bool, now: float,
-                    src: str) -> dict | None:
+                    src: str, ai: dict | None = None) -> dict | None:
         st = self.st
         mint, sym = c["mint"], pair.symbol[:16]
         sig = ""
@@ -804,7 +855,8 @@ class Sniper:
         st["open"][mint] = {"mint": mint, "symbol": sym, "src": src, "srcs": c["src"], "live": live, "usd": usd, "usd0": usd,
                             "entry": pair.price_usd, "last": pair.price_usd, "max": pair.price_usd,
                             "liq0": pair.liquidity_usd or 0, "rt": rt, "score": a["score"], "at": now, "half": False,
-                            "realized": 0.0, "news": c.get("news", "")[:140], "sig": sig, "path": []}
+                            "realized": 0.0, "news": c.get("news", "")[:140], "sig": sig, "path": [],
+                            "ai": (ai or {}).get("verdict")}
         self._changed()
         mode = "💵 <b>Купил по-настоящему</b>" if live else "🧪 <b>Демо-покупка</b>"
         why = ", ".join(a["plus"][:4]) or "проверки пройдены"
@@ -812,7 +864,10 @@ class Sniper:
         src_line = (f"📰 {html.escape(c['news'][:140])}" if c.get("news") else
                     f"Откуда: {html.escape(', '.join(SRC_TEXT.get(s, s) for s in c['src']))}"
                     + (f" ({html.escape(c['who'])})" if c.get("who") else ""))
-        text = (f"{head}\n{src_line}\n✅ {html.escape(why)}\nЛиквидность {_usd(pair.liquidity_usd)}, капитализация "
+        ai_line = (f"\n🤖 {html.escape(ai.get('by') or 'ИИ')}: {'брать' if ai['verdict'] == 'buy' else 'скорее нет'} "
+                   f"{ai['conf']}% — {html.escape(ai.get('why') or '')}"
+                   + (f" ⚠️ {html.escape(ai['risk'])}" if ai.get("risk") else "") if ai else "")
+        text = (f"{head}\n{src_line}\n✅ {html.escape(why)}{ai_line}\nЛиквидность {_usd(pair.liquidity_usd)}, капитализация "
                 f"{_usd(pair.market_cap or pair.fdv)}, вход+выход {-rt:.1%}.\n"
                 f"Выход: {sx.rules_text(st['exit'])}, максимум {HOLD_SEC // 3600} ч.")
         if not st["notify"] and not live:
@@ -849,11 +904,13 @@ class Sniper:
     async def _manage(self, now: float) -> list[dict]:
         st = self.st
         try:
-            pairs = await self.b.copy._pairs(list(st["open"]) + [m for m in st["after"] if m not in st["open"]])
+            extra = [m for m in list(st["after"]) + self.judge.shadow_due(now) if m not in st["open"]]
+            pairs = await self.b.copy._pairs(list(st["open"]) + list(dict.fromkeys(extra)))
         except Exception as e:
             self.last_error = f"цены: {e}"[:160]
             return []
         self._follow_after(pairs, now)
+        self.judge.shadow_check(pairs, now)
         events = []
         for mint, pos in list(st["open"].items()):
             if pos.get("sell_why"):
@@ -930,6 +987,7 @@ class Sniper:
             s[0] += 1
             s[1] = round(s[1] + pct, 3)
             s[2] += pct > 0
+            self.judge.book(pos.get("ai"), pct)
             bnd = st["bands"].setdefault(band(pos["score"]), [0, 0.0, 0])
             bnd[0] += 1
             bnd[1] = round(bnd[1] + pct, 3)
@@ -1012,6 +1070,121 @@ class Sniper:
         return (f"Сделки с оценкой {cur}–{cur + SCORE_STEP - 1}: {b[0]} шт., в среднем {b[1] / b[0]:+.1f}% — "
                 f"поднимаю порог покупки до {cur + SCORE_STEP}")
 
+    # --- 🔍 проверка любого токена по просьбе (v57) -----------------------------------------------------------------
+
+    async def resolve(self, query: str) -> tuple[str | None, str]:
+        """Адрес, ссылка (DexScreener, GMGN, pump.fun, Axiom…) или тикер → адрес токена Solana. (адрес, почему нет)."""
+        q = (query or "").strip()
+        m = MINT_RE.search(q)
+        if m:
+            addr = m.group(0)
+            try:
+                if addr in await self.b.copy._pairs([addr]):
+                    return addr, ""
+                # в ссылках DexScreener — адрес пула, а не токена: ищем, чей это пул
+                found = [p for p in await self.b.dex.search(addr) if getattr(p, "chain", "") == "solana"
+                         and addr in (p.pair_address, p.address)]
+            except Exception as e:
+                return None, f"DexScreener не ответил: {str(e)[:80]}"
+            if found:
+                return found[0].address, ""
+            return None, "на DexScreener нет такого токена Solana (или у него ещё нет пула)"
+        q = q.lstrip("$").strip()
+        if not re.fullmatch(r"[A-Za-z0-9]{2,15}", q):
+            return None, "пришли адрес токена Solana, ссылку на него или тикер, например: /mc $WIF"
+        try:
+            pairs = await self.b.dex.search(q)
+        except Exception as e:
+            return None, f"DexScreener не ответил: {str(e)[:80]}"
+        pair, why = pick_token(pairs, q)
+        return (pair.address if pair is not None else None), why
+
+    def _manual(self, mint: str, now: float) -> dict:
+        return {"mint": mint, "symbol": _short(mint), "src": ["manual"], "f": {}, "at": now, "news": "", "who": ""}
+
+    async def check(self, query: str, now: float | None = None) -> tuple[str, str | None, dict | None]:
+        """Полная проверка без покупки → (текст карточки, адрес, разбор)."""
+        now = time.time() if now is None else now
+        mint, why = await self.resolve(query)
+        if mint is None:
+            return f"🔍 Не нашёл токен: {html.escape(why)}", None, None
+        r = await self._evaluate(self._manual(mint, now), now)
+        self._changed()
+        return self.check_text(mint, r, now), mint, r
+
+    def check_text(self, mint: str, r: dict, now: float) -> str:
+        st = self.st
+        a, pair, f = r["a"], r["pair"], r["f"]
+        lines = [f"🔍 <b>Проверка {html.escape(r['sym'])}</b> <code>{mint}</code>"]
+        if pair is None:
+            lines.append(f"⛔ {html.escape(r['why'])}")
+            return "\n".join(lines)
+        if r["ok"]:
+            verdict = f"✅ <b>Можно брать</b> — оценка <b>{a['score']}</b>/100 (порог {st['min_score']})"
+        elif r["key"] == "score":
+            verdict = (f"⚠️ <b>Запретов нет, но слабо</b> — оценка <b>{a['score']}</b>/100 при пороге "
+                       f"{st['min_score']}: сам бы не купил")
+        else:
+            verdict = f"⛔ <b>Не брать</b>: {html.escape(r['why'])}"
+        lines.append(verdict)
+        age = f.get("age_h")
+        lines.append(f"Цена ${pair.price_usd:.8g} · ликвидность {_usd(pair.liquidity_usd)} · капитализация "
+                     f"{_usd(pair.market_cap or pair.fdv)}" + (f" · возраст {age:.1f} ч" if age is not None else "")
+                     + (f" · вход+выход {-r['rt']:.1%}" if r["rt"] is not None else ""))
+        ch = [f"{k} {v:+.0f}%" for k, v in (("5 мин", f.get("chg5m")), ("1 ч", f.get("chg1h"))) if v is not None]
+        if ch or pair.buys_h1 or pair.sells_h1:
+            lines.append(", ".join(ch) + (" · " if ch else "") + f"за час покупок {pair.buys_h1}, продаж {pair.sells_h1}")
+        if a:
+            if a["blocks"]:
+                lines.append("⛔ " + html.escape("; ".join(BLOCK_TEXT.get(k, k) for k in a["blocks"][:4])))
+            if a["plus"]:
+                lines.append("✅ " + html.escape(", ".join(a["plus"][:5])))
+            if a["minus"]:
+                lines.append("➖ " + html.escape(", ".join(a["minus"][:4])))
+        v = r["ai"]
+        if v:
+            lines.append(f"🤖 {html.escape(v.get('by') or 'ИИ')} за {v.get('sec', 0):.1f} с: "
+                         f"<b>{'брать' if v['verdict'] == 'buy' else 'пропустить'} {v['conf']}%</b> — "
+                         f"{html.escape(v.get('why') or '')}" + (f" ⚠️ {html.escape(v['risk'])}" if v.get("risk") else ""))
+        elif a and not a["blocks"] and self.judge.ready:
+            lines.append("🤖 ИИ-судья не ответил — решают правила")
+        elif not self.judge.ready:
+            lines.append("🤖 ИИ-судья не подключён (нужен любой ключ ИИ, лучше Groq) — решают правила")
+        if r["ok"] or r["key"] == "score":
+            mode = (f"💵 по-настоящему ${r['usd']:.2f}" if r["ok"] and r["live"] else
+                    f"🧪 на демо ~${self._size(False, a['score'], pair.liquidity_usd):.2f}")
+            lines.append(f"Кнопка ниже купит {mode} и дальше поведёт по правилам выхода снайпера.")
+        lines.append("<i>Правила главнее ИИ: ИИ может только запретить или сдвинуть оценку. Не гарантия — большинство "
+                     "мемкоинов падает.</i>")
+        text = "\n".join(lines)
+        return text if len(text) < 4000 else text[:3990] + "…"
+
+    async def manual_buy(self, mint: str, now: float | None = None) -> str | dict:
+        """Кнопка «Купить» после проверки: свежая проверка → покупка по тем же правилам. Жёсткий запрет — отказ.
+        Оценка ниже порога — только демо. По-настоящему — если включён реал и «вручную» сдал экзамен на демо."""
+        now = time.time() if now is None else now
+        st = self.st
+        if mint in st["open"]:
+            return "Этот токен уже в позициях снайпера."
+        why = self._limit_why(now)
+        if why:
+            return f"Не куплю: {why}."
+        c = self._manual(mint, now)
+        r = await self._evaluate(c, now)
+        if not r["ok"] and r["key"] != "score":
+            return f"⛔ Не куплю: {r['why']}"
+        st["seen"][mint] = now
+        async with self._open_lock:
+            if mint in st["open"] or self._limit_why(now):
+                return "Не куплю: лимит позиций или токен уже куплен."
+            live = r["ok"] and r["live"] and self.real_ready() is None
+            usd = r["usd"] if live else self._size(False, r["a"]["score"], r["pair"].liquidity_usd)
+            e = await self._open(c, r["f"], r["pair"], r["a"], r["rt"] or 0.0, usd, live, now, "manual", r["ai"])
+        if mint not in st["open"]:
+            return "Не купил: " + (st["skips"][-1]["why"] if st["skips"] else "неизвестная ошибка")
+        pos = st["open"][mint]
+        return e or {"text": f"🎯 🧪 Демо-покупка {html.escape(pos['symbol'])} на ${pos['usd']:.2f}", "buttons": []}
+
     # --- управление ------------------------------------------------------------------------------------------------
 
     def on_panic(self) -> None:
@@ -1027,6 +1200,7 @@ class Sniper:
         st["closed"] = [c for c in st["closed"] if c["live"]]
         st["srcs"], st["bands"], st["why"], st["skips"] = {}, {}, {}, []
         st["min_score"] = MIN_SCORE
+        st["ai"], st["ai_shadow"] = new_stats(), {}
         self._changed()
 
     def sell_all(self) -> int:
@@ -1076,6 +1250,7 @@ class Sniper:
         lines.append(f"🛡 Выход: {html.escape(sx.rules_text(st['exit']))}; ликвидность −30% в минусе, давление "
                      f"продавцов, час без движения, {HOLD_SEC // 3600} ч — выход. Размер: 0.6–1.4 доли по оценке, "
                      f"≤ 0.5% ликвидности")
+        lines.append(html.escape(self.judge.line()))
         if st["tune"].get("note"):
             lines.append(f"🎓 Правила выхода: {html.escape(st['tune']['note'])}")
         elif len(st["paths"]) < sx.TUNE_MIN:
@@ -1119,7 +1294,8 @@ class Sniper:
             lines.append("Чаще всего отсеивает: " + ", ".join(f"{html.escape(BLOCK_TEXT.get(k, k))[:40]} ({n})"
                                                              for k, n in top))
         lines.append("\n<i>Проверки: права mint/freeze, Token-2022, honeypot (Jupiter), GMGN/RugCheck, ликвидность, "
-                     "копии тикера, поздний вход, выученный стоп-лист. Пауза: 3 минуса подряд, −15% за день, SOL −4% "
+                     "копии тикера, поздний вход, выученный стоп-лист, ИИ-судья (может только запретить или сдвинуть "
+                     "оценку на −8…+6). Проверить любой токен: /mc адрес или $ТИКЕР. Пауза: 3 минуса подряд, −15% за день, SOL −4% "
                      "за час, шторм/макро в новостях. Большинство мемкоинов падает — смотри на итог демо, а не на "
                      "отдельные иксы.</i>")
         text = "\n".join(lines)
@@ -1135,11 +1311,32 @@ def keyboard(b: ArbitrageBot) -> InlineKeyboardMarkup:
              InlineKeyboardButton(text="🔄 Обновить", callback_data="sn:show")]]
     rows.append([InlineKeyboardButton(text="🧪 Только демо" if st["real"] else "💵 Реальные сделки…",
                                       callback_data="sn:demo" if st["real"] else "sn:real")])
-    rows.append([InlineKeyboardButton(text="📚 Уроки истории", callback_data="sn:hist")])
+    rows.append([InlineKeyboardButton(text="🔍 Проверить токен", callback_data="sn:ask"),
+                 InlineKeyboardButton(text="📚 Уроки истории", callback_data="sn:hist")])
     if st["open"]:
         rows.append([InlineKeyboardButton(text="💸 Продать всё", callback_data="sn:sellall")])
     rows.append([InlineKeyboardButton(text=("🔕 Без уведомлений о демо" if st["notify"] else "🔔 Уведомлять о демо"),
                                       callback_data="sn:notify")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+CHECK_HOW = ("🔍 <b>Проверка мемкоина</b>\nПришли <code>/mc адрес</code>, <code>/mc ссылка</code> (DexScreener, GMGN, "
+             "pump.fun, Axiom) или <code>/mc $ТИКЕР</code>.\nБот за секунды прогонит те же проверки, что и снайпер: права "
+             "mint/freeze, Token-2022, honeypot и цена выхода по Jupiter, холдеры, разработчик, бандлы, снайперы, RugCheck, "
+             "ликвидность, «не опоздали ли», и спросит быстрый ИИ-судью. Под ответом — кнопка купить (на демо или, если "
+             "включён реал и ручные сделки сдали экзамен, по-настоящему).")
+
+
+def check_keyboard(b: ArbitrageBot, mint: str | None, r: dict | None) -> InlineKeyboardMarkup:
+    rows = []
+    if mint and r and (r["ok"] or r["key"] == "score") and r["pair"] is not None:
+        sn = b.sniper
+        label = (f"💵 Купить по-настоящему ${r['usd']:.2f}" if r["ok"] and r["live"] else
+                 f"🧪 Купить на демо ${sn._size(False, r['a']['score'], r['pair'].liquidity_usd):.2f}")
+        rows.append([InlineKeyboardButton(text=label, callback_data=f"sn:buy:{mint}")])
+    if mint:
+        rows.append([InlineKeyboardButton(text="📈 График", url=f"https://dexscreener.com/solana/{mint}")])
+    rows.append([InlineKeyboardButton(text="🎯 Снайпер", callback_data="sn:show")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -1187,6 +1384,26 @@ def register(b: ArbitrageBot) -> None:
 
     dp = b.dp
 
+    async def show_check(message: Message, query: str) -> None:
+        if not query.strip():
+            await b._answer(message, CHECK_HOW)
+            return
+        await message.answer("🔍 Проверяю: цифры, блокчейн, Jupiter, ИИ-судья… (до 20 с)")
+        try:
+            text, mint, r = await b.sniper.check(query)
+        except Exception as e:
+            log.exception("Снайпер: проверка по просьбе")
+            await message.answer(f"⚠️ Проверка не удалась: {html.escape(str(e))[:200]}")
+            return
+        b.save_copy()
+        await b._answer(message, text, check_keyboard(b, mint, r))
+
+    @dp.message(Command("mc", "memecheck", "оценить", "мемчек"))
+    async def cmd_meme_check(message: Message) -> None:
+        if not b._allowed(message):
+            return
+        await show_check(message, " ".join((message.text or "").split()[1:]))
+
     @dp.message(Command("sniper", "снайпер", "snipe"))
     async def cmd_sniper(message: Message) -> None:
         if not b._allowed(message) or message.from_user is None:
@@ -1195,6 +1412,9 @@ def register(b: ArbitrageBot) -> None:
         sn = b.sniper
         args = (message.text or "").split()[1:]
         head = args[0].lower() if args else ""
+        if head in ("check", "проверь", "проверить", "mc"):
+            await show_check(message, " ".join(args[1:]))
+            return
         if head in ("history", "история", "hist"):
             await b._answer(message, sn.hist.text(), InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(text="🎯 Снайпер", callback_data="sn:show")]]))
@@ -1245,6 +1465,20 @@ def register(b: ArbitrageBot) -> None:
         parts = (cb.data or "").split(":")
         action = parts[1] if len(parts) > 1 else "show"
         chat = cb.message.chat.id if cb.message else uid
+        if action == "ask":
+            await cb.answer()
+            await b._send(chat, CHECK_HOW)
+            return
+        if action == "buy" and len(parts) > 2:
+            await cb.answer("Проверяю ещё раз и покупаю…")
+            res = await sn.manual_buy(parts[2])
+            b.save_copy()
+            if isinstance(res, dict):
+                from .copy_ui import send_events
+                await send_events(b, [res])
+            else:
+                await b._send(chat, html.escape(res))
+            return
         if action == "hist":
             await cb.answer()
             await b._send(chat, sn.hist.text(), InlineKeyboardMarkup(inline_keyboard=[[

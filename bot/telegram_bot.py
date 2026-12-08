@@ -164,8 +164,8 @@ HELP_TEXT = """\
 /autonomy — ♾ <b>полный автомат</b>: всё работает само, «Результат» раз в 6 ч
 /profit — 💰 <b>профит</b>: что реально зарабатывает, план денег
 /earn — как заработать сейчас: акции Bybit (Launchpool, аирдропы), проценты, план на $5
-/scalp — состояние автопилота (режим $5) · /lab — лаборатория: проверка стратегий вживую
-/copy — 🐋 копитрейдинг Solana · /meme — 💸 мемкоины · /sniper — 🎯 снайпер
+/lab — лаборатория: проверка стратегий вживую
+/copy — 🐋 копитрейдинг Solana · /meme — 💸 мемкоины · /sniper — 🎯 снайпер · /mc — 🔍 проверить мемкоин
 /mentors 🎓 трейдеры · /stream 🎥 эфиры · /scout 🔭 · /train 🏋️ · /pulse ⚡ GMGN/Axiom · /news
 
 <b>Сигналы</b>
@@ -2089,6 +2089,7 @@ class ArbitrageBot:
                     BotCommand(command="news", description="📰 Новости: влияние на рынок, щит, обучение"),
                     BotCommand(command="newstrade", description="🤖 Торговля по новостям: демо → реал"),
                     BotCommand(command="sniper", description="🎯 Снайпер мемкоинов: новость → проверки → сделка"),
+                    BotCommand(command="mc", description="🔍 Проверить мемкоин: адрес, ссылка или $ТИКЕР"),
                     BotCommand(command="traffic", description="📶 Трафик: сколько из бюджета потрачено"),
                     BotCommand(command="host", description="🖥 Где работает бот и запасной хостинг"),
                     BotCommand(command="why", description="🔍 Автоторговля: почему нет сделок"),
