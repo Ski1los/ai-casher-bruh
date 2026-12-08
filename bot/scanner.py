@@ -252,6 +252,8 @@ class Scanner:
         self._lock = asyncio.Lock()
         self.last_result: ScanResult | None = None
         self.liquid: dict[str, list[str]] = {}  # биржа → самые ликвидные пары (для автопилота)
+        # биржа → (когда, {монета: bid к USDT}) из последнего скана: оценка балансов без отдельных запросов цены
+        self.bids: dict[str, tuple[float, dict[str, float]]] = {}
 
         for name in settings.exchanges:
             ex = make_exchange(name)
@@ -461,6 +463,7 @@ class Scanner:
                 result.exchanges_ok.append(name)
                 quotes[name] = self._quotes_from_tickers(name, data)
                 self.liquid[name] = liquid_symbols(quotes[name])
+                self.bids[name] = (time.time(), {s.partition("/")[0]: q.bid for s, q in quotes[name].items()})
                 if self.settings.triangular_enabled:
                     result.triangles += find_triangles(
                         name,

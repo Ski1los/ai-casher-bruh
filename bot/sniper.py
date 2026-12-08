@@ -440,12 +440,12 @@ class Sniper:
             self.wake.set()
         return n
 
-    async def process_news(self, events: list[dict], now: float | None = None) -> list[dict]:
-        """📰 Свежие новости → тикеры/названия → главный токен на Solana → в очередь (первыми)."""
+    async def process_news(self, events: list[dict], now: float | None = None) -> int:
+        """📰 Свежие новости → тикеры/названия → главный токен на Solana → в очередь (первыми). → сколько добавил."""
         now = time.time() if now is None else now
         st = self.st
         if not st["on"] or not events:
-            return []
+            return 0
         hist = self.hist
         if not hist.st["backfilled"]:
             n = hist.backfill_archive(now)  # один раз: весь архив новостей — в разбор прошлых новостей
@@ -469,7 +469,7 @@ class Sniper:
                 elif now - st["terms"].get(t.upper(), 0) >= TERM_SEEN_SEC:
                     terms.append((t, kind, e))
         terms.sort(key=lambda x: {"cashtag": 0, "ticker": 1}.get(x[1], 2))
-        out: list[dict] = []
+        added = 0
         for term, kind, e in terms[:NEWS_TERMS_PER_TICK]:
             st["terms"][term.upper()] = now
             try:
@@ -492,12 +492,13 @@ class Sniper:
             st["queue"].insert(0, {"mint": pair.address, "symbol": pair.symbol[:16], "src": ["news"], "f": {},
                                    "at": now, "news": (e.get("title") or "")[:200], "who": "", "kind": kind})
             st["found"] += 1
+            added += 1
         st["terms"] = {k: v for k, v in st["terms"].items() if now - v < TERM_SEEN_SEC}
         del st["queue"][QUEUE_MAX:]
         self._changed()
         if st["queue"]:
             self.wake.set()
-        return out
+        return added
 
     # --- шаг ----------------------------------------------------------------------------------------------------
 
