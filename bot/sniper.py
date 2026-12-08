@@ -114,6 +114,21 @@ PRESSURE_SELLS = 20           # продаж за час ≥ 20 и вдвое б
 AFTER_MAX = 20
 PATHS_KEEP = 40
 TUNE_EVERY = 6 * 3600
+# 🧰 v58: взято у готовых ботов
+STRONG_SCORE = 85             # такие покупаем сразу, остальные — после повторной проверки (warp-id: CONSECUTIVE_FILTER_MATCHES)
+CONFIRM_MIN_SEC = 20
+CONFIRM_MAX_SEC = 240
+CONFIRM_LIQ = 0.85            # ликвидность за время проверки упала больше чем на 15% — не берём
+CONFIRM_DROP = -0.10          # цена −10% пока проверяли — не берём
+CONFIRM_PUMP = 0.40           # цена +40% пока проверяли — опоздали
+RECHECK = {"young": 15 * 60, "late": 30 * 60}  # «молодой» и «опоздали» — проверить ещё раз позже (warp-id: FILTER_CHECK_DURATION)
+RECHECK_TRIES = 2
+RECHECK_MAX = 30
+GUARD_N, GUARD_SEC, GUARD_PAUSE = 4, 6 * 3600, 3600  # 4 убытка за 6 ч — час без покупок (freqtrade: StoplossGuard)
+LOCK_SEC = 24 * 3600          # потеряли на токене — сутки его не трогаем (freqtrade: CooldownPeriod)
+DEV_EVERY = 600               # как часто смотреть, не продаёт ли разработчик (GMGN: авто-продажа, когда продаёт dev)
+DEV_SELL = 0.5                # у разработчика стало вдвое меньше — выходим
+DEV_MIN = 0.02
 
 SRC_TEXT = {"news": "новость", "trend": "тренд GMGN", "new": "New Pairs", "stretch": "Final Stretch",
             "migrated": "Migrated", "smart": "умные деньги", "kol": "KOL", "callout": "колл", "promo": "реклама DexScreener",
@@ -149,6 +164,8 @@ BLOCK_TEXT = {
     "learned": "признак из стоп-листа, выученного Пульсом (доказанно теряет)",
     "unrelated": "ИИ: новость не об этом токене",
     "ai_veto": "ИИ-судья уверенно против",
+    "confirm": "не подтвердилось при повторной проверке",
+    "lock": "недавно потерял на этом токене — сутки не трогаю",
     "bad_news": "плохая новость (скам, взлом, иск)",
     "price": "нет цены",
 }
@@ -173,7 +190,7 @@ def new_state() -> dict:
             "day": ["", 0, 0.0, 0.0, DEMO_START], "streak": 0, "real_usd": REAL_USD, "reverted": "", "checked": 0,
             "found": 0, "last_step": 0.0, "notes": [], "exit": dict(sx.DEFAULT_EXIT), "paths": [], "after": {},
             "tune": {}, "pause_until": 0.0, "pause_why": "", "sol": [], "dstreak": 0, "ai": new_stats(),
-            "ai_shadow": {}}
+            "ai_shadow": {}, "recheck": {}, "locks": {}, "confirmed": [0, 0]}
 
 
 def _short(mint: str) -> str:
@@ -368,6 +385,11 @@ def assess(f: dict, chain: dict | None = None, rt: float | None = None, src_avg:
             add(4, "возраст 1–24 ч")
         elif age_h < 0.5:
             add(-6, "совсем новый")
+    soc = f.get("socials")
+    if soc == 0:
+        add(-6, "нет ни сайта, ни соцсетей")
+    elif soc is not None and soc >= 2:
+        add(3, f"сайт и соцсети: {soc}")
     chg5 = f.get("chg5m")
     if chg5 is not None and 2 <= chg5 <= 25:
         add(5, f"импульс {chg5:+.0f}% за 5 мин")
@@ -400,6 +422,22 @@ def assess(f: dict, chain: dict | None = None, rt: float | None = None, src_avg:
             "ok": not blocks and score >= min_score}
 
 
+def confirm_why(first: dict, pair, sec: float) -> str | None:
+    """Повторная проверка перед покупкой: за ~30 с ничего не испортилось? None — можно брать."""
+    if pair is None or not pair.price_usd:
+        return "пропала цена"
+    if first.get("liq") and (pair.liquidity_usd or 0) < first["liq"] * CONFIRM_LIQ:
+        return f"ликвидность {(pair.liquidity_usd or 0) / first['liq'] - 1:+.0%} за {sec:.0f} с — похоже, её вытаскивают"
+    chg = pair.price_usd / first["price"] - 1 if first.get("price") else 0.0
+    if chg < CONFIRM_DROP:
+        return f"цена {chg:+.0%} за {sec:.0f} с"
+    if chg > CONFIRM_PUMP:
+        return f"цена уже {chg:+.0%} за {sec:.0f} с — опоздали"
+    if pair.sells_h1 >= PRESSURE_SELLS and pair.sells_h1 > 2 * max(1, pair.buys_h1):
+        return f"продавцы давят ({pair.sells_h1} продаж на {pair.buys_h1} покупок за час)"
+    return None
+
+
 def band(score: float) -> str:
     return "85" if score >= 85 else "75" if score >= 75 else "65" if score >= 65 else "lo"
 
@@ -416,6 +454,7 @@ class Sniper:
         self.judge = MemeJudge(self)  # 🤖 быстрый бесплатный ИИ — второе мнение по каждому токену (bot/meme_ai.py)
         self._open_lock = asyncio.Lock()
         self._prefetch: dict = {}
+        self.confirming: dict[str, dict] = {}  # ждут повторной проверки (в памяти: после перезапуска — заново)
 
     @property
     def st(self) -> dict:
@@ -542,6 +581,10 @@ class Sniper:
                 e = await self._tune(now)
                 if e:
                     events.append(e)
+            if self.confirming:
+                events += await self._confirm(now)
+            if st["on"] and st["recheck"]:
+                self._recheck_due(now)
             if st["on"] and st["queue"]:
                 # сначала самые информативные: новость, умные деньги, KOL… (у кого больше умных денег — раньше)
                 st["queue"].sort(key=lambda c: (_prio(c["src"][0]) if c["src"] else 99,
@@ -600,6 +643,10 @@ class Sniper:
         if st["pause_until"] > now:
             left = int((st["pause_until"] - now) // 60)
             return f"{st['pause_why']} — пауза ещё {left} мин"
+        losses = sorted(c["closed"] for c in st["closed"] if c.get("pct", 0) < 0 and now - c.get("closed", 0) < GUARD_SEC)
+        if len(losses) >= GUARD_N and losses[-1] + GUARD_PAUSE > now:
+            left = int((losses[-1] + GUARD_PAUSE - now) // 60) + 1
+            return f"{len(losses)} убытка за 6 часов — пауза ещё {left} мин (рынок сейчас не мой)"
         d = self._roll_day(now)
         if d[4] and d[3] <= -DAY_DD * d[4]:
             return f"демо-счёт сегодня {d[3]:+.2f}$ (−{DAY_DD:.0%} и больше) — до завтра без новых сделок"
@@ -662,6 +709,7 @@ class Sniper:
             if old.get(k) is not None:
                 f[k] = old[k]
         f["buys_h1"], f["sells_h1"] = pair.buys_h1, pair.sells_h1
+        f["socials"] = getattr(pair, "socials", None)
         if f.get("top10") is None or f.get("rug") is None:
             chk = await self.b.pulse.token_check(c["mint"], now)
             for k, v in (chk or {}).items():
@@ -780,7 +828,10 @@ class Sniper:
         src = c["src"][0] if c["src"] else "?"
         st["seen"][mint] = now
         st["seen"] = {m: t for m, t in st["seen"].items() if now - t < SEEN_SEC}
-        if mint in st["open"]:
+        if mint in st["open"] or mint in self.confirming:
+            return None
+        if st["locks"].get(mint, 0) > now:
+            self._skip(sym, BLOCK_TEXT["lock"], now, src, "lock")
             return None
         why = self._limit_why(now)
         if why:
@@ -792,8 +843,74 @@ class Sniper:
             return None
         r = await self._evaluate(c, now)
         if not r["ok"]:
-            self._skip(r["sym"], r["why"], now, src, r["key"])
+            self._skip(r["sym"], r["why"] + self._plan_recheck(c, r, now), now, src, r["key"])
             return None
+        strong = r["a"]["score"] >= max(STRONG_SCORE, st["min_score"] + 10)
+        if not strong and src != "news":  # не самый сильный сигнал — ещё раз посмотрим через ~30 с (новость ждать не будет)
+            self.confirming[mint] = {"c": c, "r": r, "at": now, "price": r["pair"].price_usd,
+                                     "liq": r["pair"].liquidity_usd or 0}
+            return None
+        return await self._commit(c, r, now)
+
+    def _plan_recheck(self, c: dict, r: dict, now: float) -> str:
+        """«Слишком молодой» или «опоздали» при хорошей оценке — проверить ещё раз позже (до 2 раз)."""
+        st = self.st
+        a = r.get("a")
+        n = int(c.get("rechecks") or 0)
+        if not a or not a["blocks"] or not set(a["blocks"]) <= set(RECHECK) or n >= RECHECK_TRIES \
+                or a["score"] < st["min_score"] - NEAR:
+            return ""
+        if len(st["recheck"]) >= RECHECK_MAX:
+            st["recheck"].pop(min(st["recheck"], key=lambda m: st["recheck"][m]["due"]))
+        delay = max(RECHECK[k] for k in a["blocks"])
+        st["recheck"][c["mint"]] = {"due": now + delay, "c": {**c, "rechecks": n + 1}}
+        return f" — проверю ещё раз через {delay // 60} мин"
+
+    def _recheck_due(self, now: float) -> None:
+        st = self.st
+        for mint, x in list(st["recheck"].items()):
+            if x["due"] > now:
+                continue
+            st["recheck"].pop(mint)
+            if mint in st["open"] or any(q["mint"] == mint for q in st["queue"]):
+                continue
+            st["seen"].pop(mint, None)
+            st["queue"].insert(0, {**x["c"], "at": now})
+        del st["queue"][QUEUE_MAX:]
+
+    async def _confirm(self, now: float) -> list[dict]:
+        """Повторная проверка: цена и ликвидность через ~30 с после первой — одним запросом на всех."""
+        st = self.st
+        due = {m: x for m, x in self.confirming.items() if now - x["at"] >= CONFIRM_MIN_SEC}
+        if not due:
+            return []
+        try:
+            pairs = await self.b.copy._pairs(list(due))
+        except Exception as e:
+            self.last_error = f"повторная проверка: {e}"[:160]
+            pairs = {}
+        events = []
+        for mint, x in due.items():
+            self.confirming.pop(mint, None)
+            r, c = x["r"], x["c"]
+            sec = now - x["at"]
+            why = ("не успел перепроверить" if sec > CONFIRM_MAX_SEC else
+                   confirm_why(x, pairs.get(mint), sec) or self.pause_reason(now))
+            if why:
+                st["confirmed"][1] += 1
+                self._skip(r["sym"], f"повторная проверка: {why}", now, r["src"], "confirm")
+                continue
+            st["confirmed"][0] += 1
+            r["pair"] = pairs[mint]  # покупаем по свежей цене
+            e = await self._commit(c, r, now)
+            if e:
+                events.append(e)
+        return events
+
+    async def _commit(self, c: dict, r: dict, now: float) -> dict | None:
+        st = self.st
+        mint = c["mint"]
+        src = r["src"]
         async with self._open_lock:  # проверки шли одновременно — покупки строго по очереди, с перепроверкой лимитов
             why = self._limit_why(now) or ("уже куплен" if mint in st["open"] else None)
             if why:
@@ -856,7 +973,7 @@ class Sniper:
                             "entry": pair.price_usd, "last": pair.price_usd, "max": pair.price_usd,
                             "liq0": pair.liquidity_usd or 0, "rt": rt, "score": a["score"], "at": now, "half": False,
                             "realized": 0.0, "news": c.get("news", "")[:140], "sig": sig, "path": [],
-                            "ai": (ai or {}).get("verdict")}
+                            "ai": (ai or {}).get("verdict"), "dev0": f.get("dev"), "dev_at": now}
         self._changed()
         mode = "💵 <b>Купил по-настоящему</b>" if live else "🧪 <b>Демо-покупка</b>"
         why = ", ".join(a["plus"][:4]) or "проверки пройдены"
@@ -926,6 +1043,8 @@ class Sniper:
                 pos["max"] = max(pos["max"], price)
                 sx.add_point(pos.setdefault("path", []), now - pos["at"], (price / pos["entry"] - 1) * 100)
                 why, half = self.exit_why(pos, price, pair.liquidity_usd, now, pair)
+                if not why:
+                    why = await self._dev_check(pos, now)
             if pos["live"] and mint not in self.b.meme.st["positions"]:
                 why, half = why or "позицию закрыл кошелёк бота (стоп /meme или вручную)", False
             if why:
@@ -933,6 +1052,21 @@ class Sniper:
                 if e:
                     events.append(e)
         return events
+
+    async def _dev_check(self, pos: dict, now: float) -> str | None:
+        """Разработчик продаёт свои токены — выходим, не дожидаясь падения (как авто-продажа у GMGN)."""
+        dev0 = pos.get("dev0")
+        if dev0 is None or dev0 < DEV_MIN or now - float(pos.get("dev_at") or 0) < DEV_EVERY:
+            return None
+        pos["dev_at"] = now
+        try:
+            chk = await self.b.pulse.token_check(pos["mint"], now)
+        except Exception:
+            return None
+        dev = (chk or {}).get("dev")
+        if dev is not None and dev <= dev0 * DEV_SELL:
+            return f"разработчик продаёт: у него было {dev0:.0%}, стало {dev:.0%}"
+        return None
 
     async def _close(self, pos: dict, price: float, why: str, half: bool, now: float) -> dict | None:
         st = self.st
@@ -969,6 +1103,9 @@ class Sniper:
         base = pos.get("usd0") or usd
         pct = total / base * 100 if base else 0.0
         st["open"].pop(mint, None)
+        if total < 0:
+            st["locks"] = {m: t for m, t in st["locks"].items() if t > now}
+            st["locks"][mint] = now + LOCK_SEC
         # 📈 следим за ценой до 6 ч от покупки и после продажи: по этим путям бот подбирает правила выхода
         if len(st["after"]) >= AFTER_MAX:
             st["after"].pop(min(st["after"], key=lambda m: st["after"][m]["at"]))
@@ -1201,6 +1338,8 @@ class Sniper:
         st["srcs"], st["bands"], st["why"], st["skips"] = {}, {}, {}, []
         st["min_score"] = MIN_SCORE
         st["ai"], st["ai_shadow"] = new_stats(), {}
+        st["recheck"], st["locks"], st["confirmed"] = {}, {}, [0, 0]
+        self.confirming.clear()
         self._changed()
 
     def sell_all(self) -> int:
@@ -1251,6 +1390,9 @@ class Sniper:
                      f"продавцов, час без движения, {HOLD_SEC // 3600} ч — выход. Размер: 0.6–1.4 доли по оценке, "
                      f"≤ 0.5% ликвидности")
         lines.append(html.escape(self.judge.line()))
+        ok_n, bad_n = st["confirmed"]
+        lines.append(f"🧰 Повторная проверка перед покупкой: подтвердилось {ok_n}, отсеяно {bad_n}; "
+                     f"ждут перепроверки {len(st['recheck'])}; на паузе после убытка {sum(t > now for t in st['locks'].values())} токенов")
         if st["tune"].get("note"):
             lines.append(f"🎓 Правила выхода: {html.escape(st['tune']['note'])}")
         elif len(st["paths"]) < sx.TUNE_MIN:
@@ -1367,11 +1509,11 @@ async def sniper_loop(b: ArbitrageBot) -> None:
         except Exception:
             log.exception("Снайпер: цикл")
         st = b.sniper.st
-        busy = st["open"] or st["queue"]
+        busy = st["open"] or st["queue"] or b.sniper.confirming
         # 📶 открытые позиции — раз в 30 с (не реже раза в минуту при экономии), без дела — раз в 2 мин;
         # новость или свежий кандидат будит сразу
         factor = b.traffic.factor()
-        delay = (STEP_SEC if busy else 4 * STEP_SEC) * (min(factor, 2) if st["open"] else factor)
+        delay = (STEP_SEC if busy else 4 * STEP_SEC) * (min(factor, 2) if st["open"] or b.sniper.confirming else factor)
         try:
             await asyncio.wait_for(b.sniper.wake.wait(), delay)
         except asyncio.TimeoutError:
