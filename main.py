@@ -18,7 +18,7 @@ tune_malloc()  # до запуска потоков: меньше «арен» m
 from aiogram.exceptions import TelegramUnauthorizedError
 from aiogram.utils.token import TokenValidationError
 
-from bot import failover
+from bot import failover, gitupdate
 from bot.cloud import cloud_port, serve_problem_forever, set_status
 from bot.config import allowed_user_ids, load_settings, telegram_token, token_hint
 from bot.telegram_bot import DATA_DIR, ArbitrageBot
@@ -75,7 +75,9 @@ def main() -> None:
         fo = failover.Failover(owner)
         try:
             if fo.on:  # работает другая копия бота (например, на запасном хостинге)? Тогда ждём своей очереди
-                asyncio.run(failover.standby(token, fo))
+                if asyncio.run(failover.standby(token, fo)) == "restart":
+                    gitupdate.restart()  # 🔁 скачали новую версию с GitHub — запускаемся уже с ней
+                    return
                 if fo.moved:  # переехали с другого хостинга: локальные файлы устарели, берём свежий бэкап
                     failover.drop_local_state(DATA_DIR)
             fo.role = "leader"
@@ -101,6 +103,9 @@ def main() -> None:
         except TelegramUnauthorizedError:
             fail("Telegram отклонил токен", BAD_TOKEN_STEPS,
                  bad_token_text(token))
+            return
+        if getattr(bot, "restart", False):  # 🔁 работающая копия на запасном хостинге поставила обновление с GitHub
+            gitupdate.restart()
             return
         if not bot.yielded:
             return
