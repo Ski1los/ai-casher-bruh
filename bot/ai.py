@@ -8,13 +8,11 @@
     новые ключи AQ. на OpenAI-совместимом адресе Google часто отклоняет.
 
   * Cerebras (очень быстрый): ключ csk-, https://cloud.cerebras.ai
-  * Mistral (бесплатный тариф Experiment): ключ без приставки → только MISTRAL_API_KEY, https://console.mistral.ai
   * NVIDIA NIM (DeepSeek, Kimi, Qwen бесплатно для проб): ключ nvapi-, https://build.nvidia.com
-  * GitHub Models (GPT-4.1 бесплатно, ~50 запросов в день): токен github_pat_ с правом models:read
   * DeepSeek (платный, но очень дешёвый): DEEPSEEK_API_KEY, https://platform.deepseek.com
 
 Достаточно одной переменной AI_API_KEY: провайдер определяется по началу ключа.
-Можно задать несколько ключей (GROQ_API_KEY, GEMINI_API_KEY, CEREBRAS_API_KEY, MISTRAL_API_KEY, …):
+Можно задать несколько ключей (GROQ_API_KEY, GEMINI_API_KEY, CEREBRAS_API_KEY, GIGACHAT_AUTH_KEY, …):
 если один упрётся в лимит или сломается, бот переключится на следующий. А 🧠 консилиум (/council)
 спрашивает несколько ИИ сразу и показывает, в чём они сходятся.
 
@@ -87,17 +85,6 @@ PROVIDERS: dict[str, dict] = {
         "free": "самый быстрый; новым аккаунтам могут попросить карту (пробные $5)",
         "access": "nophone",
     },
-    "mistral": {
-        "title": "Mistral",
-        "base": "https://api.mistral.ai/v1",
-        "env": "MISTRAL_API_KEY",
-        "prefix": None,  # ключ без приставки: узнаём только по имени переменной
-        "prefer": ["mistral-medium-latest", "mistral-large-latest", "magistral-medium-latest", "mistral-small-latest"],
-        "fallback": ["mistral-medium-latest", "mistral-small-latest"],
-        "signup": "https://console.mistral.ai/api-keys",
-        "free": "бесплатный тариф Experiment, без карты",
-        "access": "phone",
-    },
     "nvidia": {
         "title": "NVIDIA NIM",
         "base": "https://integrate.api.nvidia.com/v1",
@@ -108,18 +95,6 @@ PROVIDERS: dict[str, dict] = {
         "signup": "https://build.nvidia.com",
         "free": "бесплатно для проб: DeepSeek, Kimi, Qwen, ~40 запросов в минуту",
         "access": "phone",
-    },
-    "github": {
-        "title": "GitHub Models",
-        "base": "https://models.github.ai/inference",
-        "env": "GITHUB_MODELS_TOKEN",
-        "prefix": ("github_pat_", "ghp_"),
-        "prefer": ["gpt-4.1", "gpt-4o", "deepseek-v3"],
-        # список моделей тут по другому адресу (/catalog/models), поэтому сразу берём известные
-        "fallback": ["openai/gpt-4.1", "openai/gpt-4o", "openai/gpt-4.1-mini"],
-        "signup": "https://github.com/settings/personal-access-tokens/new",
-        "free": "GPT-4.1 бесплатно, ~50 запросов в день",
-        "access": "nophone",
     },
     "deepseek": {
         "title": "DeepSeek",
@@ -138,22 +113,12 @@ PROVIDERS: dict[str, dict] = {
         "base": "https://ollama.com/v1",
         "env": "OLLAMA_API_KEY",
         "prefix": None,
-        "prefer": ["deepseek-v4-pro", "deepseek-v4", "kimi-k3", "kimi-k2", "deepseek-v3", "qwen3.5", "glm",
+        "prefer": ["deepseek-v4-pro", "kimi-k3", "kimi-k2", "deepseek-v3", "qwen3.5", "glm",
                    "gpt-oss:120b", "gpt-oss-120b", "deepseek"],
-        "fallback": ["deepseek-v4-flash", "gpt-oss:120b"],
+        # deepseek-v4-flash убрали 25.09.2026 (ошибка 410) — запасные из живых моделей
+        "fallback": ["glm-5.3-flash:cloud", "glm-5.3-flash", "gpt-oss:120b"],
         "signup": "https://ollama.com/settings/keys",
         "free": "DeepSeek V4 Pro, Kimi, Qwen бесплатно; лимит на неделю, по одному вопросу за раз",
-        "access": "nophone",
-    },
-    "sambanova": {
-        "title": "SambaNova",
-        "base": "https://api.sambanova.ai/v1",
-        "env": "SAMBANOVA_API_KEY",
-        "prefix": None,
-        "prefer": ["deepseek-v3.2", "deepseek-v3.1", "deepseek", "gpt-oss-120b", "llama-3.3-70b"],
-        "fallback": ["DeepSeek-V3.1", "gpt-oss-120b"],
-        "signup": "https://cloud.sambanova.ai/apis",
-        "free": "DeepSeek V3.2 / V3.1 бесплатно, 20 вопросов в день на модель (хватает для консилиума)",
         "access": "nophone",
     },
     "zai": {
@@ -204,38 +169,13 @@ PROVIDERS: dict[str, dict] = {
         "free": "платный (карта РФ, рубли), нужен ещё YANDEX_FOLDER_ID",
         "access": "ru",
     },
-    # --- v38: работают вообще без ключа и без регистрации (включены сами; выключить: AI_KEYLESS=0) ----------
-    "ovh": {
-        "title": "OVHcloud",
-        "base": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
-        "env": "OVH_AI_ENDPOINTS_ACCESS_TOKEN",
-        "prefix": None,
-        "prefer": ["gpt-oss-120b", "qwen3.5-397b", "llama-3_3-70b", "qwen"],
-        "fallback": ["gpt-oss-120b", "Meta-Llama-3_3-70B-Instruct"],
-        "signup": "https://endpoints.ai.cloud.ovh.net",
-        "free": "без ключа: GPT-OSS 120B, Qwen, Llama; ~2 запроса в минуту",
-        "access": "keyless",
-    },
-    "llm7": {
-        "title": "LLM7",
-        "base": "https://api.llm7.io/v1",
-        "env": "LLM7_API_KEY",
-        "prefix": None,
-        "prefer": ["deepseek", "gpt-oss", "qwen", "mistral", "llama"],
-        "fallback": ["gpt-oss:20b"],
-        "signup": "https://token.llm7.io",
-        "free": "без ключа; бесплатный токен по почте — больше лимит",
-        "access": "keyless",
-    },
 }
 ACCESS = {  # как получить: показываем в /council keys
-    "keyless": "🟢 без ключа и регистрации — уже работает",
     "nophone": "✉️ без телефона (почта, Google или GitHub)",
     "ru": "🇷🇺 по номеру РФ",
     "google": "🌐 аккаунт Google; из РФ сайт открывается только через VPN",
     "phone": "📵 нужен зарубежный номер телефона (РФ-номер обычно не принимают)",
 }
-KEYLESS_OFF = ("0", "false", "no", "off", "нет")
 for _name, _url, _free, _access in (
         ("groq", "https://console.groq.com/keys", "бесплатно, без карты", "nophone"),
         ("openrouter", "https://openrouter.ai/keys", "бесплатные модели :free", "nophone"),
@@ -244,7 +184,6 @@ for _name, _url, _free, _access in (
     PROVIDERS[_name].setdefault("free", _free)
     PROVIDERS[_name].setdefault("access", _access)
 EXTRA_ENV = {  # синонимы имён переменных
-    "github": ("GITHUB_MODELS_TOKEN", "GITHUB_MODELS_KEY"),
     "gigachat": ("GIGACHAT_AUTH_KEY", "GIGACHAT_CREDENTIALS", "GIGACHAT_API_KEY"),
     "zai": ("ZAI_API_KEY", "ZHIPU_API_KEY", "GLM_API_KEY"),
     "cloudflare": ("CLOUDFLARE_API_TOKEN", "CF_API_TOKEN"),
@@ -418,10 +357,6 @@ class Endpoint:
     def title(self) -> str:
         return PROVIDERS.get(self.provider, {}).get("title", self.provider)
 
-    @property
-    def keyless(self) -> bool:
-        return not self.key and self.provider != "gigachat"
-
 
 def endpoints_from_env(env: dict | None = None) -> list[Endpoint]:
     env = os.environ if env is None else env
@@ -486,16 +421,6 @@ def _cloudflare_endpoint(env, key: str) -> Endpoint | None:
     return Endpoint("cloudflare", PROVIDERS["cloudflare"]["base"].format(account=account), key)
 
 
-def keyless_endpoints(env=None, have: list[Endpoint] | None = None) -> list[Endpoint]:
-    """ИИ, которым не нужен ни ключ, ни регистрация. В конце списка: запасные и голоса в консилиуме."""
-    env = os.environ if env is None else env
-    if str(env.get("AI_KEYLESS", "1")).strip().lower() in KEYLESS_OFF:
-        return []
-    taken = {e.provider for e in (have or [])}
-    return [Endpoint(name, p["base"], "") for name, p in PROVIDERS.items()
-            if p.get("access") == "keyless" and name not in taken]
-
-
 def pick_model(provider: str, ids: list[str], dead: set | None = None) -> str | None:
     """Выбирает лучшую доступную модель по списку предпочтений провайдера."""
     dead = dead or set()
@@ -534,6 +459,7 @@ class LLMClient:
         self.last_model: str | None = None
         self.last_provider: str | None = None
         self.last_error: str | None = None
+        self.patient = True  # False — при лимите не ждать, а сразу спрашивать следующий ИИ (ИИ-судья мемкоинов)
 
     @property
     def configured(self) -> bool:
@@ -563,7 +489,7 @@ class LLMClient:
             return {"x-goog-api-key": ep.key, "Content-Type": "application/json"}
         h = {"Content-Type": "application/json", **ep.headers}
         secret = ep.token if ep.provider == "gigachat" else ep.key
-        if secret:  # ИИ без ключа (OVHcloud, LLM7): заголовок не шлём совсем
+        if secret:
             h["Authorization"] = f"Bearer {secret}"
         if ep.provider == "openrouter":
             h["HTTP-Referer"] = "https://github.com/Ski1los/ai-casher-bruh"
@@ -610,7 +536,7 @@ class LLMClient:
             url = f"{ep.base}/models" + ("?pageSize=200" if self._native(ep) else "")
             await self._auth(ep)
             async with http.get(url, headers=self._headers(ep), **self._tls(ep)) as r:
-                if r.status in (401, 403) and not ep.keyless:  # без ключа список моделей могут не отдать — возьмём запасную
+                if r.status in (401, 403):
                     raise AIError(f"{ep.title}: ключ не подходит (ошибка {r.status}). Проверь {env_name(ep.provider)}.")
                 if r.status == 200:
                     data = await r.json(content_type=None)
@@ -706,7 +632,7 @@ class LLMClient:
                                   "скопируй его заново в AI Studio кнопкой «Copy key».")
                 if r.status == 429:
                     wait = _retry_after(r.headers, text)
-                    if wait <= 20 and attempt == 0:
+                    if wait <= 20 and attempt == 0 and self.patient:
                         await asyncio.sleep(wait + 0.5)
                         continue
                     ep.disabled_until = time.time() + max(wait, 30)
@@ -715,7 +641,7 @@ class LLMClient:
                     busy += 1
                     await self._busy(ep, model, r.status, busy)
                     continue
-                if r.status in (404, 400) and "model" in low:
+                if r.status == 410 or (r.status in (404, 400) and "model" in low):
                     ep.dead_models.add(model)
                     ep.model = None
                     continue
@@ -766,9 +692,6 @@ class LLMClient:
                         raise AIError(f"{ep.title}: бесплатные модели закончились (нужна подписка)")
                     continue
                 if r.status in (401, 403):
-                    if ep.keyless:
-                        ep.disabled_until = time.time() + 3600
-                        raise AIError(f"{ep.title}: бесплатный доступ без ключа сейчас закрыт (ошибка {r.status})")
                     raise AIError(f"{ep.title}: ключ не подходит (ошибка {r.status}). Проверь ключ.")
                 if r.status == 402:  # на эту модель нет оплаченных/бесплатных токенов — пробуем попроще
                     ep.dead_models.add(model)
@@ -784,16 +707,15 @@ class LLMClient:
                     continue
                 if r.status == 429:
                     wait = _retry_after(r.headers, text)
-                    if wait <= 20 and attempt == 0 and not ep.keyless:
+                    if wait <= 20 and attempt == 0 and self.patient:
                         await asyncio.sleep(wait + 0.5)
                         continue
-                    # без ключа лимит общий на IP сервера — не ждём, сразу отдаём вопрос другому ИИ
-                    ep.disabled_until = time.time() + max(wait, 60 if ep.keyless else 30)
+                    ep.disabled_until = time.time() + max(wait, 30)
                     raise AIError(f"{ep.title}: лимит бесплатного тарифа, подожди ~{max(wait, 30):.0f} с")
                 if r.status == 400 and extras and ("reasoning" in low or "unsupported" in low or "property" in low):
                     extras = False  # провайдер не знает доп. параметры, пробуем без них
                     continue
-                if r.status in (404, 400) and "model" in low:
+                if r.status == 410 or (r.status in (404, 400) and "model" in low):
                     ep.dead_models.add(model)  # модель убрали или она недоступна: выбираем другую
                     ep.model = None
                     continue
@@ -833,13 +755,13 @@ class LLMClient:
 
     async def ping_all(self, wait_sec: float = PING_TIMEOUT) -> list[dict]:
         """🩺 Живая проверка: короткий вопрос каждому ИИ одновременно. ИИ на паузе из-за лимита не дёргаем —
-        иначе проверка сама съест лимит. [{title, model, ok, sec, text|error, keyless, paused}]"""
+        иначе проверка сама съест лимит. [{title, model, ok, sec, text|error, paused}]"""
         now = time.time()
         self._count_day()
         msg = [{"role": "user", "content": "Проверка связи. Ответь одним словом: работает"}]
 
         async def one(ep: Endpoint) -> dict:
-            row = {"provider": ep.provider, "title": ep.title, "keyless": ep.keyless, "model": ep.model, "ok": False,
+            row = {"provider": ep.provider, "title": ep.title, "model": ep.model, "ok": False,
                    "sec": 0.0, "paused": 0, "text": "", "error": ""}
             if ep.disabled_until > now:
                 row["paused"] = int(ep.disabled_until - now)
@@ -1194,7 +1116,7 @@ class AIAssistant:
     def from_env(cls) -> AIAssistant:
         limit = int(float(os.getenv("AI_DAILY_LIMIT", "300") or 300))
         eps = endpoints_from_env()
-        return cls(LLMClient(eps + keyless_endpoints(have=eps), daily_limit=limit))
+        return cls(LLMClient(eps, daily_limit=limit))
 
     @property
     def configured(self) -> bool:
@@ -1259,12 +1181,8 @@ class AIAssistant:
         lines = ["🤖 <b>ИИ-помощник</b>"]
         for ep in c.endpoints:
             state = "⏳ пауза из-за лимита" if ep.disabled_until > time.time() else "✅"
-            free = " (без ключа)" if ep.keyless else ""
-            lines.append(f"  {html.escape(ep.title)}{free}: "
+            lines.append(f"  {html.escape(ep.title)}: "
                          f"{html.escape(ep.model or 'модель выберется при первом запросе')} {state}")
-        if all(ep.keyless for ep in c.endpoints):
-            lines.append("Сейчас только бесплатные ИИ без ключа — медленно и с маленьким лимитом. "
-                         "Свой ключ без телефона (Groq) или по номеру РФ (GigaChat): /council keys")
         lines.append(f"Запросов сегодня: {c.requests_today} из {c.daily_limit}, токенов: {c.tokens_today}")
         if c.last_error:
             lines.append(f"Последняя ошибка: {html.escape(c.last_error[:300])}")
@@ -1282,9 +1200,6 @@ NO_AI_TEXT = """\
 
 🇷🇺 <b>По номеру РФ:</b> GigaChat от Сбера — бесплатно для физлиц, ключ в <code>GIGACHAT_AUTH_KEY</code>. \
 Как получить: /council keys
-
-🟢 <b>Совсем без ключа</b> бот сам берёт бесплатные OVHcloud и LLM7 (если не выключены через \
-<code>AI_KEYLESS=0</code>) — но они медленные, с маленьким лимитом.
 
 Ключ никому не показывай и не присылай в чат.
 

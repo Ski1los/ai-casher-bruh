@@ -1,4 +1,4 @@
-"""v39: самые умные бесплатные ИИ без телефона (Ollama Cloud, SambaNova, Z.ai, Cloudflare) и 🩺 проверка каждого ИИ."""
+"""v39: самые умные бесплатные ИИ без телефона (Ollama Cloud, Z.ai, Cloudflare; SambaNova убрана в v57) и 🩺 проверка каждого ИИ."""
 
 from __future__ import annotations
 
@@ -20,22 +20,20 @@ def test_new_free_providers_from_env():
     env = {"OLLAMA_API_KEY": "o1", "SAMBANOVA_API_KEY": "s2", "ZHIPU_API_KEY": "z3", "CLOUDFLARE_API_TOKEN": "c4",
            "CLOUDFLARE_ACCOUNT_ID": ACCOUNT}
     eps = endpoints_from_env(env)
-    assert [e.provider for e in eps] == ["ollama", "sambanova", "zai", "cloudflare"]
-    assert eps[0].base == "https://ollama.com/v1" and eps[1].base == "https://api.sambanova.ai/v1"
-    assert eps[2].base == "https://api.z.ai/api/paas/v4"
-    assert eps[3].base == f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}/ai/v1"
+    assert [e.provider for e in eps] == ["ollama", "zai", "cloudflare"]  # SambaNova больше не берём
+    assert eps[0].base == "https://ollama.com/v1"
+    assert eps[1].base == "https://api.z.ai/api/paas/v4"
+    assert eps[2].base == f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}/ai/v1"
     # Cloudflare без ID аккаунта (или с мусором) не включаем — иначе каждый вопрос падал бы с ошибкой
     assert endpoints_from_env({"CLOUDFLARE_API_TOKEN": "c4"}) == []
     assert endpoints_from_env({"CF_API_TOKEN": "c4", "CLOUDFLARE_ACCOUNT_ID": "my-account"}) == []
-    for name in ("ollama", "sambanova", "zai", "cloudflare"):
+    for name in ("ollama", "zai", "cloudflare"):
         assert PROVIDERS[name]["access"] == "nophone" and PROVIDERS[name]["signup"].startswith("https://")
 
 
 def test_smartest_free_models_are_picked():
     assert pick_model("ollama", ["gpt-oss:120b", "deepseek-v4-flash", "deepseek-v4-pro:0813", "qwen3.5:397b"]) \
         == "deepseek-v4-pro:0813"
-    assert pick_model("sambanova", ["Meta-Llama-3.3-70B-Instruct", "DeepSeek-V3.1", "DeepSeek-V3.2"]) == "DeepSeek-V3.2"
-    assert pick_model("llm7", ["gpt-oss:20b", "deepseek-v4-flash-0731"]) == "deepseek-v4-flash-0731"
     assert pick_model("openrouter", ["qwen/qwen3-coder:free", "deepseek/deepseek-v4-flash:free",
                                      "deepseek/deepseek-v4-pro"]) == "deepseek/deepseek-v4-flash:free"
     # Z.ai и Cloudflare: только точно бесплатные модели. Платную «flashx» и GLM-5 не берём никогда
@@ -80,7 +78,7 @@ def test_ping_all_checks_every_ai_without_burning_paused_ones():
         bad = FakeLLM(models=["x"], key="другой")
         r1, b1 = await serve(good)
         r2, b2 = await serve(bad)
-        paused = Endpoint("sambanova", "http://127.0.0.1:9/v1", "s")
+        paused = Endpoint("zai", "http://127.0.0.1:9/v1", "s")
         paused.disabled_until = time.time() + 120
         client = LLMClient([Endpoint("groq", b1, "gsk_ok"), Endpoint("cerebras", b2, "csk-bad"), paused])
         try:
@@ -117,7 +115,7 @@ def test_doctor_ai_button_checks_each_ai(bot_env):
             assert "Проверка ИИ" in text and "Groq: ответил за" in text and "openai/gpt-oss-120b" in text
             assert "Ollama Cloud: ключ не подходит" in text and "OLLAMA_API_KEY" in text
             assert "отвечают 1 из 2" in text and "минимум 2" in text
-            assert "Можно добавить бесплатно" in text and "SambaNova" in text and "YandexGPT" not in text
+            assert "Можно добавить бесплатно" in text and "Cerebras" in text and "SambaNova" not in text and "YandexGPT" not in text
             assert buttons(session.markups[-1]) == ["dr:all", "dr:ai", "cn:keys"]
             n = len(session.sent)
             await press(b, "dr:ai")
@@ -140,7 +138,7 @@ def test_full_check_has_ai_and_automat_and_start_button(bot_env):
         r1, b1 = await serve(good)
         good2 = FakeLLM(models=["DeepSeek-V3.2"], reply="работает", key="s")
         r2, b2 = await serve(good2)
-        _fake_ai(b, [Endpoint("groq", b1, "gsk_ok"), Endpoint("sambanova", b2, "s")])
+        _fake_ai(b, [Endpoint("groq", b1, "gsk_ok"), Endpoint("cerebras", b2, "s")])
         try:
             checks = await doctor.run_doctor(b)
             groups = {c.group for c in checks}
@@ -153,7 +151,7 @@ def test_full_check_has_ai_and_automat_and_start_button(bot_env):
             assert "dr:all" in buttons(session.markups[-1])
             await press(b, "dr:all")
             text = session.sent[-1][1]
-            assert "Проверка всего" in text and "SambaNova: ответил за" in text and "Итог:" in text
+            assert "Проверка всего" in text and "Cerebras: ответил за" in text and "Итог:" in text
         finally:
             await b.ai.client.close()
             await r1.cleanup()

@@ -35,20 +35,13 @@ services:
       - key: GIGACHAT_AUTH_KEY
         sync: false
       # ✉️ Без телефона (вход через почту/Google/GitHub): Cerebras https://cloud.cerebras.ai ·
-      # GitHub Models: токен github_pat_ с правом Models: read · LLM7 https://token.llm7.io (по почте) ·
       # DeepSeek (платный, копейки) https://platform.deepseek.com
       - key: CEREBRAS_API_KEY
         sync: false
-      - key: GITHUB_MODELS_TOKEN
-        sync: false
-      - key: LLM7_API_KEY
-        sync: false
       # 🧠 Самые умные бесплатные (v39), тоже без телефона — вход через почту/Google:
-      # Ollama Cloud (DeepSeek V4 Pro) https://ollama.com/settings/keys ·
-      # SambaNova (DeepSeek V3.2) https://cloud.sambanova.ai/apis · Z.ai (GLM-4.7-Flash) https://z.ai/manage-apikey/apikey-list
+      # Ollama Cloud (DeepSeek V4 Pro, GLM) https://ollama.com/settings/keys ·
+      # Z.ai (GLM-4.7-Flash) https://z.ai/manage-apikey/apikey-list
       - key: OLLAMA_API_KEY
-        sync: false
-      - key: SAMBANOVA_API_KEY
         sync: false
       - key: ZAI_API_KEY
         sync: false
@@ -60,14 +53,9 @@ services:
         sync: false
       - key: DEEPSEEK_API_KEY
         sync: false
-      # 📵 Нужен зарубежный номер телефона (РФ обычно не принимают): Mistral, NVIDIA
-      - key: MISTRAL_API_KEY
-        sync: false
+      # 📵 Нужен зарубежный номер телефона (РФ обычно не принимают): NVIDIA
       - key: NVIDIA_API_KEY
         sync: false
-      # 🟢 Без ключа вообще бот сам берёт OVHcloud и LLM7 (медленно, маленький лимит). Выключить: 0
-      - key: AI_KEYLESS
-        value: "1"
       # GMGN: ⚡ пульс рынка (/pulse) — тренды, новые токены, умные деньги. Ключ бесплатный и только ЧИТАЕТ рынок:
       # https://gmgn.ai/ai → API key. Необязательно: без него бот берёт данные с DexScreener.
       - key: GMGN_API_KEY

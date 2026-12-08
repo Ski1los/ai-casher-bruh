@@ -1,4 +1,4 @@
-"""v38: ИИ без телефона — без ключа (OVHcloud, LLM7), по номеру РФ (GigaChat, YandexGPT)."""
+"""v38: ИИ без телефона — по номеру РФ (GigaChat, YandexGPT). v57: ИИ без ключа (OVHcloud, LLM7) убраны — не работали."""
 
 from __future__ import annotations
 
@@ -11,9 +11,8 @@ from types import SimpleNamespace
 from aiohttp import web
 
 from bot import council
-from bot.ai import (ACCESS, NO_AI_TEXT, PROVIDERS, RU_CA_FILE, AIAssistant, Endpoint, LLMClient, endpoints_from_env,
-                    keyless_endpoints, ru_ssl)
-from tests.test_ai import FakeLLM, serve
+from bot.ai import ACCESS, NO_AI_TEXT, PROVIDERS, RU_CA_FILE, AIAssistant, Endpoint, LLMClient, endpoints_from_env, ru_ssl
+from tests.test_ai import serve
 from tests.test_telegram_flow import send
 
 AUTH_KEY = base64.b64encode(b"client-id:secret").decode()
@@ -22,67 +21,18 @@ AUTH_KEY = base64.b64encode(b"client-id:secret").decode()
 def test_every_provider_says_what_signup_needs():
     for name, p in PROVIDERS.items():
         assert p.get("access") in ACCESS, name
-    assert PROVIDERS["mistral"]["access"] == PROVIDERS["nvidia"]["access"] == "phone"
+    assert PROVIDERS["nvidia"]["access"] == "phone"
     assert PROVIDERS["gigachat"]["access"] == "ru" and PROVIDERS["groq"]["access"] == "nophone"
-    assert {n for n, p in PROVIDERS.items() if p["access"] == "keyless"} == {"ovh", "llm7"}
+    assert "keyless" not in ACCESS and not {"ovh", "llm7", "mistral", "sambanova", "github"} & set(PROVIDERS)
     assert "телефон" in ACCESS["phone"] and "РФ" in ACCESS["ru"]
-    assert "GIGACHAT_AUTH_KEY" in NO_AI_TEXT and "AI_KEYLESS=0" in NO_AI_TEXT
+    assert "GIGACHAT_AUTH_KEY" in NO_AI_TEXT and "AI_KEYLESS" not in NO_AI_TEXT
 
 
-def test_keyless_ais_on_by_default_and_can_be_turned_off(monkeypatch):
-    eps = keyless_endpoints({})
-    assert [e.provider for e in eps] == ["ovh", "llm7"] and all(e.keyless and not e.key for e in eps)
-    assert eps[0].base == "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1"
-    for off in ("0", "no", "off", "нет"):
-        assert keyless_endpoints({"AI_KEYLESS": off}) == []
-    # свой бесплатный токен LLM7 (по почте) — тогда это уже обычный ключ, без дубля без ключа
-    have = endpoints_from_env({"LLM7_API_KEY": "tok"})
-    assert [e.provider for e in have] == ["llm7"] and not have[0].keyless
-    assert [e.provider for e in keyless_endpoints({}, have)] == ["ovh"]
-    # в боте: сначала ИИ с ключами, без ключа — в конце (запасные и голоса консилиума)
-    monkeypatch.setenv("AI_KEYLESS", "1")
+def test_no_ai_without_keys(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "gsk_1")
-    ai = AIAssistant.from_env()
-    assert [e.provider for e in ai.client.endpoints] == ["groq", "ovh", "llm7"] and ai.configured
-    monkeypatch.setenv("AI_KEYLESS", "0")
+    assert [e.provider for e in AIAssistant.from_env().client.endpoints] == ["groq"]
     monkeypatch.delenv("GROQ_API_KEY")
     assert not AIAssistant.from_env().configured
-
-
-class Keyless(FakeLLM):
-    """Сервер без ключа: заголовок Authorization не нужен (и не должен приходить)."""
-
-    def __init__(self, **kw):
-        super().__init__(**kw)
-        self.auth_headers: list = []
-
-    def _auth_ok(self, request):
-        self.auth_headers.append(request.headers.get("Authorization"))
-        return True
-
-
-def test_keyless_call_sends_no_key_and_429_moves_on_without_waiting():
-    async def run():
-        free = Keyless(models=["Meta-Llama-3_3-70B-Instruct", "gpt-oss-120b"], reply="Ответ OVH")
-        busy = Keyless(models=["gpt-oss:20b"], status=429)
-        r1, base1 = await serve(free)
-        r2, base2 = await serve(busy)
-        client = LLMClient([Endpoint("llm7", base2, ""), Endpoint("ovh", base1, "")])
-        try:
-            t0 = time.monotonic()
-            answer = await client.chat([{"role": "user", "content": "привет"}])
-            spent = time.monotonic() - t0
-        finally:
-            await client.close()
-            await r1.cleanup()
-            await r2.cleanup()
-        assert answer == "Ответ OVH" and client.last_provider == "OVHcloud"
-        assert free.requests[0]["model"] == "gpt-oss-120b"
-        assert set(free.auth_headers) == {None} and set(busy.auth_headers) == {None}
-        assert spent < 5  # лимит без ключа общий на IP сервера: не ждём, а отдаём вопрос другому ИИ
-        assert client.endpoints[0].disabled_until > time.time() + 30
-
-    asyncio.run(run())
 
 
 class FakeSber:
@@ -138,7 +88,7 @@ def test_gigachat_swaps_auth_key_for_token_and_refreshes_it():
         root = base.removesuffix("/v1")
         ep = endpoints_from_env({"GIGACHAT_AUTH_KEY": AUTH_KEY, "GIGACHAT_BASE_URL": base,
                                  "GIGACHAT_AUTH_URL": f"{root}/api/v2/oauth"})[0]
-        assert ep.provider == "gigachat" and ep.scope == "GIGACHAT_API_PERS" and not ep.keyless
+        assert ep.provider == "gigachat" and ep.scope == "GIGACHAT_API_PERS"
         client = LLMClient([ep])
         try:
             a1 = await client.chat([{"role": "user", "content": "привет"}])
@@ -202,12 +152,12 @@ def test_yandex_needs_folder_and_sends_it():
 
 
 def test_keys_text_groups_by_what_signup_needs():
-    ai = SimpleNamespace(client=SimpleNamespace(endpoints=[Endpoint("ovh", "x", ""), Endpoint("groq", "y", "gsk_1")]))
+    ai = SimpleNamespace(client=SimpleNamespace(endpoints=[Endpoint("groq", "y", "gsk_1")]))
     text = council.keys_text(ai)
     order = [text.index(ACCESS[g]) for g in council.KEYS_ORDER]
     assert order == sorted(order)
-    assert text.index("Mistral") > text.index(ACCESS["phone"]) > text.index("GigaChat")
-    assert "✅ <b>OVHcloud</b>" in text and "⏸ <b>LLM7</b>" in text and "✅ <b>Groq</b>" in text
+    assert text.index("NVIDIA") > text.index(ACCESS["phone"]) > text.index("GigaChat")
+    assert "✅ <b>Groq</b>" in text and "➕ <b>Cerebras</b>" in text and "OVH" not in text
     assert "GIGACHAT_AUTH_KEY" in text and "developers.sber.ru/studio" in text and len(text) < 4096
 
 
@@ -220,25 +170,5 @@ def test_council_keys_command_works_even_without_ai(bot_env):
         assert "GigaChat за 5 минут" in session.sent[-1][1]
         await send(b, "/council")
         assert "пока не подключён" in session.sent[-1][1]
-
-    asyncio.run(run())
-
-
-class NoList(Keyless):
-    async def list_models(self, request):
-        return web.json_response({"error": "auth required"}, status=401)
-
-
-def test_keyless_without_model_list_uses_default_model():
-    async def run():
-        fake = NoList(reply="ok")
-        runner, base = await serve(fake)
-        client = LLMClient([Endpoint("ovh", base, "")])
-        try:
-            assert await client.chat([{"role": "user", "content": "привет"}]) == "ok"
-        finally:
-            await client.close()
-            await runner.cleanup()
-        assert fake.requests[0]["model"] == "gpt-oss-120b"
 
     asyncio.run(run())
