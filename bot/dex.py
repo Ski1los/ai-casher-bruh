@@ -61,6 +61,13 @@ def _f(value) -> float | None:
         return None
 
 
+def _socials(info) -> int | None:
+    if not isinstance(info, dict):
+        return None
+    return len([w for w in info.get("websites") or [] if isinstance(w, dict) and w.get("url")]) + len(
+        [x for x in info.get("socials") or [] if isinstance(x, dict) and x.get("url")])
+
+
 @dataclass
 class Pair:
     chain: str
@@ -84,6 +91,7 @@ class Pair:
     sells_h1: int = 0
     image: str | None = None
     boosts: int = 0
+    socials: int | None = None  # сайт + соцсети из профиля DexScreener; None — профиля нет совсем
 
     @classmethod
     def from_json(cls, d: dict) -> Pair:
@@ -102,6 +110,7 @@ class Pair:
             buys_h24=int((txns.get("h24") or {}).get("buys") or 0), sells_h24=int((txns.get("h24") or {}).get("sells") or 0),
             buys_h1=int((txns.get("h1") or {}).get("buys") or 0), sells_h1=int((txns.get("h1") or {}).get("sells") or 0),
             image=(d.get("info") or {}).get("imageUrl"), boosts=int((d.get("boosts") or {}).get("active") or 0),
+            socials=_socials(d.get("info")),
         )
 
     def age_hours(self, now: float | None = None) -> float | None:
