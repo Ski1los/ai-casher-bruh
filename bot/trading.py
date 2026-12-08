@@ -49,6 +49,7 @@ AUTO_MIN_FREE_USD = 5.0  # меньше этого на торговом счё�
 FREE_CACHE_SEC = 300  # как часто автоторговля перечитывает свободный баланс
 FUNDING_CACHE_SEC = 600  # как часто проверять, не лежат ли деньги на счёте Funding
 ACCOUNTS_CACHE_SEC = 60  # обзор всех счетов биржи (где лежат деньги)
+SCAN_PRICES_SEC = 600  # цены монет для оценки баланса берём из скана, если ему не больше 10 минут
 
 # BingX: названия счетов из /openApi/account/v1/allAccountBalance — так, как они называются в приложении
 BINGX_ACCOUNTS = {
@@ -688,6 +689,10 @@ class Trader:
 
     async def usd_prices(self, name: str, coins: list[str]) -> dict[str, float]:
         prices = {c: 1.0 for c in coins if c in STABLES}
+        # 📶 цены из последнего скана (не старше 10 минут): на оценку баланса не нужен отдельный запрос на монету
+        at, bids = getattr(self.scanner, "bids", {}).get(name) or (0.0, {})
+        if time.time() - at <= SCAN_PRICES_SEC:
+            prices.update({c: bids[c] for c in coins if c not in prices and bids.get(c)})
         need = [c for c in coins if c not in prices]
         if not need:
             return prices

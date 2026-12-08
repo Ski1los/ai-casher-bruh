@@ -168,7 +168,7 @@ class WebApp:
         self.static_dir = static_dir
         dev = os.getenv("WEBAPP_DEV_USER", "").strip()
         self.dev_user = int(dev) if dev.lstrip("-").isdigit() else None  # только для локального просмотра
-        self._static: dict[str, tuple[bytes, bytes, str]] = {}
+        self._static: dict[str, tuple[bytes, str]] = {}  # имя → (сжатое gzip, тип); в памяти только сжатое
         self._version = "0"
         self._market_cache: dict[tuple, tuple[float, dict]] = {}
         self._doctor_cache: dict | None = None
@@ -193,13 +193,13 @@ class WebApp:
             if p.suffix == ".html":
                 data = data.replace(b"{{V}}", self._version.encode())
             ctype = types.get(p.suffix, "application/octet-stream")
-            self._static[p.name] = (data, gzip.compress(data, 9), ctype)
+            self._static[p.name] = (gzip.compress(data, 9), ctype)
 
     def _file(self, request: web.Request, name: str, cache: bool) -> web.Response:
         item = self._static.get(name)
         if item is None:
             raise web.HTTPNotFound()
-        raw, packed, ctype = item
+        packed, ctype = item
         headers = {
             "Cache-Control": "public, max-age=31536000, immutable" if cache else "no-cache",
             "X-Content-Type-Options": "nosniff",
@@ -208,7 +208,8 @@ class WebApp:
         if "gzip" in request.headers.get("Accept-Encoding", ""):
             headers["Content-Encoding"] = "gzip"
             return web.Response(body=packed, content_type=ctype, charset="utf-8", headers=headers)
-        return web.Response(body=raw, content_type=ctype, charset="utf-8", headers=headers)
+        # браузер без gzip (почти не бывает) — распакуем на лету; несжатую копию (~300 КБ) в памяти не держим
+        return web.Response(body=gzip.decompress(packed), content_type=ctype, charset="utf-8", headers=headers)
 
     async def index(self, request: web.Request) -> web.Response:
         return self._file(request, "index.html", cache=False)
