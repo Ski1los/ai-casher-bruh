@@ -43,6 +43,11 @@ DEFAULT_BUDGET_GB = 4.0
 OTHER_HOST_BUDGET_GB = 100.0  # 🖥 не Render: лимит обычно «без счётчика» — бюджет большой (TRAFFIC_BUDGET_GB меняет)
 LEGACY_HOST = "render"  # счёт без поля host — из версий до v50, а они работали только на Render
 HOSTS_KEEP = 40
+# 🧭 v59: темп «сейчас», а не среднее за месяц. Render считает трафик только пока сервис работает: если бот
+# полмесяца жил на запасном хостинге, среднее за месяц маленькое, а реальный темп (МБ в час) может не уложиться.
+PACE_WINDOW = 3 * 3600   # темп меряем по последним 3 часам работы
+PACE_MIN = 20 * 60       # и не меньше чем по 20 минутам после смены режима (новый режим — новый темп)
+PACE_DOWN = 0.8          # ослабляем экономию, только если вдвое больший темп влезает с запасом 20%
 # (порог: прогноз на месяц / бюджет, уровень). Прогноз = потрачено / прошедшая доля месяца.
 LEVELS = ((0.85, 0), (1.1, 1), (1.6, 2))
 LEVEL_FACTOR = {0: 1, 1: 2, 2: 4, 3: 8, 4: 16}
@@ -101,6 +106,11 @@ def read_netdev(path: str = "/proc/net/dev", out_only: bool = False) -> int | No
     return total
 
 
+def month_end(now: float) -> float:
+    t = time.gmtime(now)
+    return calendar.timegm((t.tm_year + t.tm_mon // 12, t.tm_mon % 12 + 1, 1, 0, 0, 0))
+
+
 def gb(v: float) -> str:
     return f"{v / GB:.2f} ГБ" if v >= 0.1 * GB else f"{v / MB:.0f} МБ"
 
@@ -117,6 +127,10 @@ class Traffic:
         self._last_raw = read_netdev(netdev)
         self._last_out = read_netdev(netdev, out_only=True)
         self._last_level: int | None = None
+        self._samples: list[tuple[float, int]] = []  # (время, байт с запуска) — для темпа, только в памяти
+        self._proc = 0
+        self._last_t: float | None = None
+        self.last_rate: float | None = None  # последний измеренный темп (после смены режима новый меряется 20 минут)
         self.budget = self._budget_env(self.host)
 
     @staticmethod
@@ -162,6 +176,9 @@ class Traffic:
         st.setdefault("budget_gb", None)  # выставлено командой /traffic budget (иначе из TRAFFIC_BUDGET_GB)
         st.setdefault("prev", None)       # итог прошлого месяца
         st.setdefault("out", 0)           # из них исходящие (Render считает именно их; бюджет — по обоим, с запасом)
+        st.setdefault("pace", 0)          # уровень экономии по темпу (переживает перезапуск)
+        st.setdefault("pace_at", 0.0)     # когда он менялся
+        st.setdefault("up", 0.0)          # секунд работы в этом месяце (Render бесплатно даёт 750 часов на workspace)
         return st
 
     def budget_bytes(self) -> float:
@@ -185,7 +202,8 @@ class Traffic:
         if st["month"] != month:
             if st["month"]:
                 st["prev"] = {"month": st["month"], "used": st["used"]}
-            st.update(month=month, used=0, hosts={}, days={}, out=0)
+            st.update(month=month, used=0, hosts={}, days={}, out=0, pace=0, pace_at=0.0, up=0.0)
+            self._last_t = None
         raw = read_netdev(self.netdev)
         if raw is not None and self._last_raw is not None and raw >= self._last_raw:
             delta = raw - self._last_raw
@@ -208,7 +226,55 @@ class Traffic:
         st["used"] = int(st["used"] + delta)
         day = time.strftime("%d", time.gmtime(now))
         st["days"][day] = int(st["days"].get(day, 0) + delta)
+        if self._last_t is not None and now > self._last_t:
+            st["up"] = float(st.get("up") or 0) + min(now - self._last_t, 600.0)
+        self._last_t = now
+        self._proc += int(delta)
+        self._samples.append((now, self._proc))
+        self._samples = [x for x in self._samples if now - x[0] <= PACE_WINDOW]
+        self._pace_step(now)
         return delta
+
+    # --- темп -------------------------------------------------------------------------------------
+
+    def rate(self, now: float | None = None) -> float | None:
+        """Сколько байт в секунду бот тратит сейчас (по последним часам работы в нынешнем режиме). None — мало данных."""
+        now = time.time() if now is None else now
+        since = float(self.st.get("pace_at") or 0)
+        pts = [x for x in self._samples if x[0] >= since and now - x[0] <= PACE_WINDOW]
+        if len(pts) < 2 or pts[-1][0] - pts[0][0] < PACE_MIN:
+            return None
+        return max(0.0, (pts[-1][1] - pts[0][1]) / (pts[-1][0] - pts[0][0]))
+
+    def allowed_rate(self, now: float | None = None) -> float:
+        """Сколько байт в секунду можно тратить до конца месяца, чтобы уложиться в бюджет."""
+        now = time.time() if now is None else now
+        return max(0.0, self.budget_bytes() - self.st["used"]) / max(3600.0, month_end(now) - now)
+
+    def pace(self, now: float | None = None) -> float | None:
+        """Темп сейчас, а пока новый режим меряется — последний измеренный."""
+        r = self.rate(now)
+        return self.last_rate if r is None else r
+
+    def pace_projected(self, now: float | None = None) -> float | None:
+        """Сколько выйдет за месяц, если бот проработает до конца месяца с нынешним темпом."""
+        now = time.time() if now is None else now
+        r = self.pace(now)
+        return None if r is None else self.st["used"] + r * max(0.0, month_end(now) - now)
+
+    def _pace_step(self, now: float) -> None:
+        """Регулятор: темп выше допустимого — экономим сильнее; вдвое больший темп влезает с запасом — слабее.
+        Шаг не чаще раза в 20 минут: сначала меряем, как подействовал новый режим."""
+        st = self.st
+        r = self.rate(now)
+        if r is None:
+            return
+        self.last_rate = r
+        need, lvl = self.allowed_rate(now), int(st.get("pace") or 0)
+        if r > need and lvl < 3:
+            st["pace"], st["pace_at"] = lvl + 1, now
+        elif lvl > 0 and 2 * r < need * PACE_DOWN:
+            st["pace"], st["pace_at"] = lvl - 1, now
 
     # --- план -------------------------------------------------------------------------------------
 
@@ -225,9 +291,10 @@ class Traffic:
         if used >= 0.92 * budget:
             return 3
         ratio = self.projected(now) / budget
+        pace = min(3, int(self.st.get("pace") or 0))
         for limit, lvl in LEVELS:
             if ratio < limit:
-                return lvl
+                return max(lvl, pace)
         return 3
 
     def factor(self, now: float | None = None) -> int:
@@ -251,7 +318,10 @@ class Traffic:
         t = time.gmtime(now)
         days_in = calendar.monthrange(t.tm_year, t.tm_mon)[1]
         per_day = used / max(frac * days_in, 1.0)
-        if per_day <= 0 or self.projected(now) <= budget:
+        r = self.pace(now)
+        if r is not None:  # темп «сейчас» точнее среднего, если бот работал не весь месяц
+            per_day = max(per_day, r * 86400)
+        if per_day <= 0 or max(self.projected(now), self.pace_projected(now) or 0) <= budget:
             return None
         day = min(days_in, int(max(budget - used, 0) / per_day + (t.tm_mday - 1 + t.tm_hour / 24)) + 1)
         return f"{day:02d}.{t.tm_mon:02d}"
@@ -275,6 +345,9 @@ class Traffic:
         return {"month": st["month"], "used": st["used"], "budget": self.budget_bytes(), "projected": self.projected(now),
                 "level": lvl, "level_name": LEVEL_NAME[lvl], "factor": LEVEL_FACTOR[lvl],
                 "per_day_left": self.per_day_left(now), "out": int(st.get("out") or 0),
+                "up_h": float(st.get("up") or 0) / 3600,
+                "rate_h": None if self.pace(now) is None else self.pace(now) * 3600,
+                "allowed_h": self.allowed_rate(now) * 3600, "pace_projected": self.pace_projected(now),
                 "runs_out": self.runs_out(now),
                 "hosts": [{"host": h, "share": round(n / seen, 3), "bytes": n} for h, n in hosts[:8]],
                 "days": st["days"], "prev": st.get("prev")}
@@ -290,6 +363,14 @@ class Traffic:
                  f"Режим: <b>{d['level_name']}</b>"
                  + ("" if d["level"] == 0 else " — тяжёлые циклы реже, видео эфиров выключено"),
                  f"Можно тратить в среднем: {gb(d['per_day_left'])} в сутки до конца месяца"]
+        if d["rate_h"] is not None:
+            lines.append(f"🧭 Темп сейчас: <b>{d['rate_h'] / MB:.1f} МБ/ч</b>, чтобы уложиться — до {d['allowed_h'] / MB:.1f} МБ/ч"
+                         + (f"; если так до конца месяца — {gb(d['pace_projected'])}" if d["pace_projected"] else ""))
+        else:
+            lines.append("🧭 Темп «сейчас» бот покажет через 20 минут работы")
+        if self.on_render and d["up_h"] >= 1:
+            lines.append(f"⏱ Работал на Render в этом месяце: {d['up_h']:.0f} ч из бесплатных 750 (один сервис круглые "
+                         "сутки — 744 ч, второй бесплатный сервис уже не влезет)")
         if d["out"]:
             lines.append(f"Из них исходящий (его Render считает точно): {gb(d['out'])}. Бюджет бот считает по обоим "
                          "направлениям — с запасом, на случай если Render считает и ответы на запросы бота")
@@ -332,7 +413,7 @@ class Traffic:
         d = self.status_dict(now)
         if lvl > prev:
             return (f"📶 <b>Экономлю трафик: {d['level_name']}</b>\nПотрачено {gb(d['used'])} из {gb(d['budget'])}, "
-                    f"при таком темпе за месяц выйдет {gb(d['projected'])}. Сканер, новости и кошельки проверяю реже, "
+                    f"при таком темпе за месяц выйдет {gb(max(d['projected'], d['pace_projected'] or 0))}. Сканер, новости и кошельки проверяю реже, "
                     "тяжёлое (видео эфиров, разведчик) выключаю, открытые сделки веду как обычно. Подробно: /traffic")
         return f"📶 Трафик в норме, режим: {d['level_name']}. Подробно: /traffic"
 
