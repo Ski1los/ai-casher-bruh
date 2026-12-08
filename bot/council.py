@@ -1,7 +1,7 @@
 """🧠 Консилиум ИИ: один вопрос — нескольким разным ИИ сразу, итог — по согласию, а не по одному мнению.
 
 Зачем: у каждой модели свои «тараканы» — одна любит рисковать, другая всё запрещает, третья выдумывает цифры.
-Если Groq, Gemini, Mistral, DeepSeek и GPT по одним и тем же данным бота независимо говорят «ждать» — это гораздо
+Если Groq, Gemini, GigaChat, Cloudflare и Z.ai по одним и тем же данным бота независимо говорят «ждать» — это гораздо
 надёжнее, чем ответ одного. Каждый ИИ отвечает в строгом формате (ВЕРДИКТ / УВЕРЕННОСТЬ / ГЛАВНОЕ / ИДЕЯ / РИСК),
 бот считает голоса с весом уверенности.
 
@@ -193,7 +193,7 @@ def as_answer(res: Result) -> Answer:
     return Answer(render(res), [], None)
 
 
-KEYS_ORDER = ("keyless", "nophone", "ru", "google", "phone")
+KEYS_ORDER = ("nophone", "ru", "google", "phone")
 
 
 def keys_text(ai) -> str:
@@ -208,14 +208,13 @@ def keys_text(ai) -> str:
         lines.append(f"\n<b>{ACCESS[group]}</b>")
         for name in names:
             p = PROVIDERS[name]
-            mark = "✅" if name in have else ("⏸" if group == "keyless" else "➕")
+            mark = "✅" if name in have else "➕"
             env = provider_env_names(name)[0]
-            how = (f"свой ключ (по желанию): <code>{env}</code>" if group == "keyless" else
-                   f"ключ: <a href=\"{p.get('signup', '')}\">получить</a> → Render → <code>{env}</code>")
+            how = f"ключ: <a href=\"{p.get('signup', '')}\">получить</a> → Render → <code>{env}</code>"
             lines.append(f"{mark} <b>{html.escape(p['title'])}</b> — {html.escape(p.get('free', ''))}\n    {how}")
     lines.append(GIGACHAT_HOW)
     lines.append("\nКлючи вставляй <b>только в Render</b> (Environment → Add → Save, бот перезапустится сам), "
-                 "не присылай их в чат. Для GitHub нужен токен с правом <b>Models: read</b>.")
+                 "не присылай их в чат.")
     return "\n".join(lines)
 
 

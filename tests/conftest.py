@@ -8,9 +8,7 @@ bot_env = test_telegram_flow.bot_env
 
 
 @pytest.fixture(autouse=True)
-def _no_keyless_ai(monkeypatch):
-    """ИИ без ключа (OVHcloud, LLM7) ходят в интернет — в тестах выключены; их тесты включают сами."""
-    monkeypatch.setenv("AI_KEYLESS", "0")
+def _clean_env(monkeypatch):
     # 🖥 v50: тесты имитируют Render (бюджет трафика 5 ГБ); тесты резерва задают имя хостинга сами
     monkeypatch.setenv("HOST_NAME", "render")
     monkeypatch.delenv("FAILOVER_PRIORITY", raising=False)

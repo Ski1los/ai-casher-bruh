@@ -1,4 +1,4 @@
-"""v37: больше ИИ (Cerebras, Mistral, NVIDIA, GitHub Models, DeepSeek) и 🧠 консилиум ИИ для анализа и торговли."""
+"""v37: больше ИИ (Cerebras, NVIDIA, DeepSeek; Mistral и GitHub Models убраны в v57) и 🧠 консилиум ИИ для анализа и торговли."""
 
 from __future__ import annotations
 
@@ -33,23 +33,22 @@ CAREFUL_REPLY = "ВЕРДИКТ: ОСТОРОЖНО\nУВЕРЕННОСТЬ: 60\
 def test_new_providers_detected_and_loaded_from_env():
     assert detect_provider("csk-abc") == "cerebras"
     assert detect_provider("nvapi-xyz") == "nvidia"
-    assert detect_provider("github_pat_11AAA") == "github" and detect_provider("ghp_x") == "github"
+    assert detect_provider("github_pat_11AAA") is None  # GitHub Models убран в v57 (ломал ответы)
     assert detect_provider("gsk_1") == "groq" and detect_provider("AQ.Ab1") == "gemini"
-    # ключи без приставки (Mistral, DeepSeek) по началу не угадываем — только по имени переменной
+    # ключи без приставки (DeepSeek, Z.ai) по началу не угадываем — только по имени переменной
     assert detect_provider("abcdef123456") is None and detect_provider("sk-123") is None
     assert detect_provider("sk-or-v1-1") == "openrouter"
 
     env = {"GROQ_API_KEY": "gsk_1", "CEREBRAS_API_KEY": "csk-2", "MISTRAL_API_KEY": "m3", "NVIDIA_API_KEY": "nvapi-4",
-           "GITHUB_MODELS_KEY": "github_pat_5", "DEEPSEEK_API_KEY": "sk-6"}
+           "GITHUB_MODELS_KEY": "github_pat_5", "DEEPSEEK_API_KEY": "sk-6"}  # Mistral и GitHub больше не берём
     eps = endpoints_from_env(env)
-    assert [e.provider for e in eps] == ["groq", "cerebras", "mistral", "nvidia", "github", "deepseek"]
-    assert {e.base for e in eps} >= {"https://api.cerebras.ai/v1", "https://api.mistral.ai/v1",
-                                     "https://integrate.api.nvidia.com/v1", "https://models.github.ai/inference",
+    assert [e.provider for e in eps] == ["groq", "cerebras", "nvidia", "deepseek"]
+    assert {e.base for e in eps} >= {"https://api.cerebras.ai/v1", "https://integrate.api.nvidia.com/v1",
                                      "https://api.deepseek.com/v1"}
     # основной AI_API_KEY с новым ключом — провайдер определяется сам
     eps = endpoints_from_env({"AI_API_KEY": "nvapi-9", "AI_MODEL": "meta/llama-3.3-70b-instruct"})
     assert eps[0].provider == "nvidia" and eps[0].model == "meta/llama-3.3-70b-instruct"
-    assert ai_keys_present({"MISTRAL_API_KEY": "x"}) and not ai_keys_present({})
+    assert ai_keys_present({"ZAI_API_KEY": "x"}) and not ai_keys_present({"MISTRAL_API_KEY": "x"})
     for name, p in PROVIDERS.items():  # у каждого есть, где взять ключ и что бесплатно
         assert p["signup"].startswith("https://") and p["free"], name
 
@@ -58,12 +57,10 @@ def test_pick_model_prefers_strong_models():
     assert pick_model("nvidia", ["meta/llama-3.1-8b-instruct", "nvidia/nv-embed-v1", "deepseek-ai/deepseek-v3.1",
                                  "deepseek-ai/deepseek-v3.2", "meta/llama-3.3-70b-instruct"]) == "deepseek-ai/deepseek-v3.2"
     assert pick_model("cerebras", ["llama3.1-8b", "gpt-oss-120b", "qwen-3-235b-a22b-instruct-2507"]) == "gpt-oss-120b"
-    assert pick_model("mistral", ["mistral-embed", "mistral-small-latest", "mistral-medium-latest",
-                                  "ministral-8b-latest"]) == "mistral-medium-latest"
 
 
 class NoListLLM(FakeLLM):
-    """Как GitHub Models: списка моделей по адресу /models нет (404) — берём известные."""
+    """Сервер без списка моделей по адресу /models (404) — берём известные запасные."""
 
     def app(self):
         app = web.Application()
@@ -71,16 +68,16 @@ class NoListLLM(FakeLLM):
         return app
 
 
-def test_github_without_model_list_uses_fallback_and_cerebras_payload():
+def test_no_model_list_uses_fallback_and_cerebras_payload():
     async def run():
-        gh = NoListLLM(key="github_pat_ok", dead_models={"openai/gpt-4.1"})
+        gh = NoListLLM(key="nv_ok", dead_models={"deepseek-ai/deepseek-v3.1"})
         cb = FakeLLM(key="csk-ok", models=["llama3.1-8b", "gpt-oss-120b"])
         r1, base1 = await serve(gh)
         r2, base2 = await serve(cb)
-        client = LLMClient([Endpoint("github", base1, "github_pat_ok"), Endpoint("cerebras", base2, "csk-ok")])
+        client = LLMClient([Endpoint("nvidia", base1, "nv_ok"), Endpoint("cerebras", base2, "csk-ok")])
         try:
             assert await client._call(client.endpoints[0], [{"role": "user", "content": "привет"}], 100) == "Ответ ИИ"
-            assert [r["model"] for r in gh.requests] == ["openai/gpt-4.1", "openai/gpt-4o"]  # 4.1 «нет» → 4o
+            assert [r["model"] for r in gh.requests] == ["deepseek-ai/deepseek-v3.1", "meta/llama-3.3-70b-instruct"]
             assert await client._call(client.endpoints[1], [{"role": "user", "content": "привет"}], 100) == "Ответ ИИ"
             body = cb.requests[-1]
             assert body["model"] == "gpt-oss-120b" and body["reasoning_effort"] == "low"
@@ -137,7 +134,7 @@ def test_council_asks_all_ais_in_parallel_and_survives_failures():
         fakes = [FakeLLM(key="k1", reply=TRADE_REPLY), FakeLLM(key="k2", reply=WAIT_REPLY),
                  FakeLLM(key="k3", reply=WAIT_REPLY.replace("75", "65")), FakeLLM(key="k4", status=429)]
         servers = [await serve(f) for f in fakes]
-        eps = [Endpoint(p, base, f.key) for p, f, (_, base) in zip(("groq", "cerebras", "mistral", "nvidia"),
+        eps = [Endpoint(p, base, f.key) for p, f, (_, base) in zip(("groq", "cerebras", "zai", "nvidia"),
                                                                   fakes, servers)]
         ai = AIAssistant(LLMClient(eps))
         try:
@@ -185,12 +182,12 @@ def test_council_command_keys_and_second_opinion_on_orders(bot_env):
 
         f1, f2 = FakeLLM(key="k1", reply=reply), FakeLLM(key="k2", reply=reply)
         (r1, base1), (r2, base2) = await serve(f1), await serve(f2)
-        b.ai = AIAssistant(LLMClient([Endpoint("groq", base1, "k1"), Endpoint("mistral", base2, "k2")]))
+        b.ai = AIAssistant(LLMClient([Endpoint("groq", base1, "k1"), Endpoint("nvidia", base2, "k2")]))
         try:
             await send(b, "/council keys")
             text = session.sent[-1][1]
             assert "Подключено: 2" in text and "✅ <b>Groq</b>" in text and "➕ <b>Cerebras</b>" in text
-            assert "GITHUB_MODELS_TOKEN" in text and "NVIDIA_API_KEY" in text
+            assert "GITHUB_MODELS_TOKEN" not in text and "NVIDIA_API_KEY" in text
 
             await send(b, "/council")
             text = session.sent[-1][1]
@@ -222,7 +219,7 @@ def _two_ais(b, reply):
     async def chat_each(messages, max_tokens=700, limit=5):
         return [("Groq", "m1", reply, None), ("Mistral", "m2", reply, None)]
 
-    b.ai = AIAssistant(LLMClient([Endpoint("groq", "http://x", "k1"), Endpoint("mistral", "http://y", "k2")]))
+    b.ai = AIAssistant(LLMClient([Endpoint("groq", "http://x", "k1"), Endpoint("nvidia", "http://y", "k2")]))
     b.ai.client.chat_each = chat_each
 
 
@@ -316,7 +313,7 @@ def test_autonomy_tick_runs_council_before_money(bot_env):
         calls.append(messages[-1]["content"])
         return [("Groq", "m1", WAIT_REPLY, None), ("Mistral", "m2", WAIT_REPLY, None)]
 
-    b.ai = AIAssistant(LLMClient([Endpoint("groq", "http://x", "k1"), Endpoint("mistral", "http://y", "k2")]))
+    b.ai = AIAssistant(LLMClient([Endpoint("groq", "http://x", "k1"), Endpoint("nvidia", "http://y", "k2")]))
     b.ai.client.chat_each = chat_each
     asyncio.run(au.tick(b, NOW))
     assert len(calls) == 1 and "НАСТОЯЩИЕ деньги" in calls[0]

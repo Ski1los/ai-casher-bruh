@@ -281,7 +281,7 @@ async def run_doctor(b: ArbitrageBot) -> list[Check]:
 def _ai_hint(provider: str, error: str) -> str:
     from .ai import provider_env_names
     low = error.lower()
-    env = provider_env_names(provider)[0] if provider not in ("ovh", "llm7", "custom") else ""
+    env = provider_env_names(provider)[0] if provider != "custom" else ""
     if "ключ" in low and ("не подходит" in low or "authorization" in low):
         return f" → скопируй ключ заново и вставь в Render → Environment → {env}" if env else ""
     if "лимит" in low or "закончились" in low or "подписка" in low:
@@ -303,7 +303,7 @@ async def check_ai(b: ArbitrageBot) -> list[Check]:
         rows = await client.ping_all()
         working = 0
         for r in rows:
-            name = r["title"] + (" (без ключа)" if r["keyless"] else "")
+            name = r["title"]
             model = f" · {r['model']}" if r["model"] else ""
             if r["ok"]:
                 working += 1
@@ -312,7 +312,7 @@ async def check_ai(b: ArbitrageBot) -> list[Check]:
                 out.append(Check("ИИ", name, "info", f"на паузе из-за лимита ещё ~{r['paused']} с — не трогаю, "
                                                      "чтобы не тратить лимит"))
             else:
-                out.append(Check("ИИ", name, "warn" if r["keyless"] else "bad",
+                out.append(Check("ИИ", name, "bad",
                                  r["error"] + _ai_hint(r["provider"], r["error"])))
         total = len(rows)
         council = ("🧠 консилиум готов" if working >= 2 else
