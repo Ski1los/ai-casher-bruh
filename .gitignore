@@ -11,3 +11,7 @@ venv/
 # Данные бота
 data/
 .preview/
+
+# Запасной хостинг (Wispbyte): библиотеки и кэш pip в папке бота
+.local/
+.cache/

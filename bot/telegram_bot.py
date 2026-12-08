@@ -29,7 +29,7 @@ from aiogram.types import (
     WebAppInfo,
 )
 
-from . import (autonomy, capital, copy_ui, council, demo_report, extras_ui, failover, feed, meme_ui, market_ui, mentors_ui, news, news_ui,
+from . import (autonomy, capital, copy_ui, council, demo_report, extras_ui, failover, feed, gitupdate, meme_ui, market_ui, mentors_ui, news, news_ui,
                news_trade, notify, traffic, opps_ui, profit_ui, pulse_ui, savings, sniper, spread, trading_ui,
                transfers, updater, users_ui)
 from .copytrade import CopyTrader
@@ -588,6 +588,7 @@ class ArbitrageBot:
         # 🖥 v50: запасной хостинг. main.py подменяет на объект, который уже дождался своей очереди
         self.failover = failover.Failover(owner)
         self.yielded = False  # уступили место другой копии: main.py вернёт бота в ожидание
+        self.restart = False  # 🔁 поставили обновление с GitHub (запасной хостинг): main.py перезапустит процесс
         self._last_backup = 0.0
         self._backup_pending = False
         self._lab_saved = 0  # сколько бумажных сделок лаборатории уже сохранено
@@ -1213,6 +1214,12 @@ class ArbitrageBot:
         async def cb_update(cb: CallbackQuery) -> None:
             if not self.is_owner(cb.from_user.id):
                 await cb.answer("Только владелец", show_alert=True)
+                return
+            if gitupdate.enabled():  # 🔁 запасной хостинг: ставим с GitHub прямо сейчас
+                await cb.answer("Обновляюсь с GitHub…")
+                updated, msg = await self.git_update_now()
+                if not updated:
+                    await self._send(cb.message.chat.id, ("✅ " if "нет" in msg else "❌ ") + html.escape(msg))
                 return
             hook = updater.hook_url()
             if not hook:
@@ -1974,7 +1981,12 @@ class ArbitrageBot:
         if problem:
             lines.append("⚠️ " + html.escape(problem))
         markup = None
-        if updater.is_newer(latest):
+        if gitupdate.enabled():  # 🔁 запасной хостинг: обновляется сам с GitHub
+            lines.append(f"🔁 Эта копия («{html.escape(self.failover.me)}») сама ставит обновления с GitHub "
+                         f"раз в {gitupdate.CHECK_SEC // 60} минут.")
+            markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                text="🔄 Проверить и обновить сейчас", callback_data="up:go")]])
+        elif updater.is_newer(latest):
             if updater.hook_url():
                 lines.append("Нажми кнопку — Render поставит новую версию за 3–5 минут. Настройки и история сохранятся.")
                 markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
@@ -1986,8 +1998,46 @@ class ArbitrageBot:
         STATUS["update"] = updater.status_line()
         return "\n".join(lines), markup
 
+    async def git_update_now(self) -> tuple[bool, str]:
+        """🔁 Запасной хостинг: поставить новый коммит с GitHub и перезапуститься. → (было ли обновление, текст)."""
+        sha = await gitupdate.check()
+        if not sha:
+            return False, "новых изменений на GitHub нет"
+        ok, msg = await gitupdate.apply()
+        if not ok:
+            return False, msg
+        self.restart = True
+        try:
+            await self.notify(f"⬆️ <b>Копия «{html.escape(self.failover.me)}» обновилась с GitHub</b> ({html.escape(msg)}). "
+                              "Перезапускаюсь — 10–30 секунд, сделки и настройки сохранятся.")
+        except Exception:
+            pass
+        try:
+            await self.dp.stop_polling()
+        except RuntimeError:
+            pass  # опрос ещё не запущен — main.py всё равно перезапустит процесс
+        return True, msg
+
+    async def _git_update_loop(self) -> None:
+        await asyncio.sleep(gitupdate.FIRST_CHECK_SEC)
+        failed: set[str] = set()
+        while True:
+            try:
+                updated, msg = await self.git_update_now()
+                if updated:
+                    return
+                if msg != "новых изменений на GitHub нет" and msg not in failed:
+                    failed.add(msg)
+                    log.warning("Обновление с GitHub не встало: %s", msg)
+                    await self.notify("⚠️ Обновиться с GitHub не получилось: " + html.escape(msg[:300]))
+            except Exception as e:
+                log.info("Проверка обновлений (git): %s", e)
+            await asyncio.sleep(gitupdate.CHECK_SEC)
+
     async def _update_loop(self) -> None:
         """Раз в 30 минут: есть ли новая версия. Есть deploy hook — обновляемся сами, нет — говорим, что нажать."""
+        if gitupdate.enabled():  # 🔁 запасной хостинг: обновляемся сами через git
+            return await self._git_update_loop()
         await asyncio.sleep(90)
         async with aiohttp.ClientSession() as session:
             while True:
@@ -2149,7 +2199,7 @@ class ArbitrageBot:
                 except Exception as e:
                     log.warning("Не удалось поставить кнопку приложения: %s", e)
             tasks.append(self._spawn("report", self._daily_report_loop))
-            if cloud_port() or os.getenv("RENDER"):
+            if cloud_port() or os.getenv("RENDER") or gitupdate.enabled():
                 tasks.append(self._spawn("update", self._update_loop))
             log.info("Память после запуска: %s · заморожено объектов старта: %d", memory_line(), freeze_startup())
             # 📶 длинный опрос Telegram: 50 с вместо 10 — в 5 раз меньше запросов, а сообщения приходят так же сразу

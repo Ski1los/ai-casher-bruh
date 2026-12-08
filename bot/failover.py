@@ -474,13 +474,17 @@ class Failover:
         return "\n".join(lines)
 
 
-async def standby(token: str, fo: Failover) -> None:
+async def standby(token: str, fo: Failover) -> str | None:
     """Для main.py: дождаться своей очереди. Пока ждём — держим /health (хостинг видит, что сервис жив)
-    и самопинг на Render (иначе бесплатный сервис уснёт и не заметит, что пора работать)."""
+    и самопинг на Render (иначе бесплатный сервис уснёт и не заметит, что пора работать).
+    🔁 На запасном хостинге заодно ставим обновления с GitHub → "restart" (main.py перезапустит процесс)."""
     from aiogram import Bot
+
+    from . import gitupdate
 
     bot = Bot(token)
     held: list = []
+    upd = asyncio.create_task(gitupdate.watch()) if gitupdate.enabled() else None
 
     async def on_wait() -> None:
         port = cloud_port()
@@ -489,9 +493,19 @@ async def standby(token: str, fo: Failover) -> None:
             if public_url():
                 held.append(asyncio.create_task(self_ping_loop(public_url())))
 
+    wait = asyncio.create_task(fo.wait_turn(bot, on_wait=on_wait))
     try:
-        await fo.wait_turn(bot, on_wait=on_wait)
+        if upd is not None:
+            await asyncio.wait({wait, upd}, return_when=asyncio.FIRST_COMPLETED)
+            if upd.done() and not wait.done():
+                wait.cancel()
+                return "restart"
+        await wait
+        return None
     finally:
+        for t in (wait, upd):
+            if t is not None and not t.done():
+                t.cancel()
         for h in held:
             if isinstance(h, asyncio.Task):
                 h.cancel()
