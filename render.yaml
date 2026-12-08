@@ -8,7 +8,7 @@ services:
     plan: free
     region: frankfurt
     branch: main
-    buildCommand: pip install -r requirements.txt
+    buildCommand: pip install -r requirements.txt -r requirements-video.txt
     startCommand: python main.py
     healthCheckPath: /health
     autoDeployTrigger: commit

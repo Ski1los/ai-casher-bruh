@@ -471,7 +471,7 @@ class TwitchVideo:
                 self._ffmpeg = shutil.which("ffmpeg")
                 if not self._ffmpeg:
                     try:
-                        import imageio_ffmpeg  # ставится из requirements.txt: готовый ffmpeg внутри пакета
+                        import imageio_ffmpeg  # requirements-video.txt (на Render ставится сам): готовый ffmpeg внутри пакета
                         self._ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
                     except Exception as e:
                         log.info("ffmpeg не найден (%s) — буду смотреть превью-кадры", e)
