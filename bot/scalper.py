@@ -648,7 +648,7 @@ class Scalper:
             converted = await self._convert_idle(name)
             if converted:  # деньги пришли: покупать будем на следующем шаге, по свежему балансу
                 return converted
-        cost = math.floor(min(free, t.settings.max_trade_usd) * 100 + 1e-6) / 100
+        cost = math.floor(min(free, t.trade_cap()) * 100 + 1e-6) / 100
         pause = float(self.st["pause"].get(name) or 0)
         if pause > now:
             why = (self.st.get("pause_why") or {}).get(name)
@@ -659,6 +659,10 @@ class Scalper:
         np = self.news_pause(now)
         if np:
             self.last_reason = f"{np[1]} — новые покупки на паузе до {self._clock(np[0])} (/news)"
+            return []
+        shield = t.capital.buy_block() if t.capital is not None else None
+        if shield:  # 🛡 щит капитала: стоп у пола или пауза после плохого дня — даже не тратим трафик на свечи
+            self.last_reason = shield
             return []
         ranking = await self.rank(name)
         good, held_back = self.candidates(name, now)
@@ -689,8 +693,10 @@ class Scalper:
                                 f"${min_need:.2f}. Если деньги на Funding — переведи на торговый счёт")
             return []
         if cost < min_need:
-            self.last_reason = (f"лимит на сделку ${t.settings.max_trade_usd:g} меньше минимального ордера биржи "
-                                f"${min_need:.2f}: увеличь его, например <code>/set max_trade 10</code>")
+            self.last_reason = (f"лимит на сделку ${t.trade_cap():g} меньше минимального ордера биржи "
+                                f"${min_need:.2f}: увеличь его, например <code>/set max_trade 10</code>"
+                                + (" (🛡 щит капитала урезал размер: /capital)" if t.trade_cap() < t.settings.max_trade_usd
+                                   else ""))
             return []
         t._check_limits(cost, True, "auto")
         if t.state.day_trades + 2 > t.settings.daily_trades:

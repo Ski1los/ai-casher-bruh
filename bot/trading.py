@@ -320,6 +320,7 @@ class TradingState:
     scalp: dict = field(default_factory=dict)  # режим $5 (bot/scalper.py): включён ли, позиция, итоги
     transfers: dict = field(default_factory=dict)  # 🔁 переводы между биржами (bot/transfers.py)
     spread: dict = field(default_factory=dict)  # ⚖️ спред-арбитраж между биржами (bot/spread.py)
+    capital: dict = field(default_factory=dict)  # 🛡 щит капитала (bot/capital.py)
 
 
 @dataclass
@@ -379,6 +380,7 @@ class Trader:
         self.accounts_cache: dict[str, tuple[float, dict[str, float]]] = {}  # биржа -> (когда, {счёт: $})
         self.balance_cache: dict[str, tuple[float, list]] = {}
         self.savings = None  # 💰 копилка Bybit Earn (bot/savings.py): ставит бот, если она есть
+        self.capital = None  # 🛡 щит капитала (bot/capital.py): режет размер и ставит стоп у пола
         self._lock = asyncio.Lock()  # одна операция с деньгами за раз
         for name, cred in self.creds.items():
             self._apply_creds(name, cred)
@@ -519,15 +521,31 @@ class Trader:
             self.state.day_pnl_usd = 0.0
             self.state.day_trades = 0
 
+    def trade_cap(self) -> float:
+        """Максимум на одну покупку: лимит /set, а с настоящими деньгами — ещё и 🛡 щит капитала (может урезать)."""
+        cap = self.capital
+        return cap.trade_cap() if cap is not None else float(self.settings.max_trade_usd)
+
+    def loss_cap(self) -> float:
+        """Дневной лимит убытка: /set daily_loss или меньше, если так решил 🛡 щит капитала (3% вложенного)."""
+        cap = self.capital
+        return cap.loss_cap() if cap is not None else float(self.settings.daily_loss_usd)
+
     def _check_limits(self, usd: float, is_buy: bool, source: str) -> None:
         self._roll_day()
         s = self.settings  # в тесте лимиты тоже проверяем, чтобы тест был честным
+        if is_buy and self.capital is not None:
+            block = self.capital.buy_block()
+            if block:
+                raise TradeError(block)
         if self.state.day_trades >= s.daily_trades:
             raise TradeError(f"лимит {s.daily_trades:g} сделок за сутки исчерпан (/set daily_trades)")
-        if is_buy and usd > s.max_trade_usd * 1.0001:
-            raise TradeError(f"${usd:.2f} больше лимита ${s.max_trade_usd:g} на сделку (/set max_trade)")
-        if source == "auto" and self.state.day_pnl_usd <= -s.daily_loss_usd:
-            raise TradeError(f"автоторговля на паузе: дневной убыток достиг ${s.daily_loss_usd:g}")
+        cap = self.trade_cap()
+        if is_buy and usd > cap * 1.0001:
+            hint = "/set max_trade" if cap >= s.max_trade_usd else "🛡 урезал щит капитала, /capital"
+            raise TradeError(f"${usd:.2f} больше лимита ${cap:g} на сделку ({hint})")
+        if source == "auto" and self.state.day_pnl_usd <= -self.loss_cap():
+            raise TradeError(f"автоторговля на паузе: дневной убыток достиг ${self.loss_cap():g}")
 
     def _record(self, rec: TradeRecord) -> None:
         # Неуспешный цикл тоже мог совершить сделки и получить убыток при возврате.
@@ -536,10 +554,10 @@ class Trader:
             self.state.day_trades += 1
             if rec.pnl_usd is not None:
                 self.state.day_pnl_usd += rec.pnl_usd
-                if self.state.auto and self.state.day_pnl_usd <= -self.settings.daily_loss_usd:
+                if self.state.auto and self.state.day_pnl_usd <= -self.loss_cap():
                     self.state.auto = False
                     self.state.paused_reason = (
-                        f"дневной убыток {self.state.day_pnl_usd:.2f}$ достиг лимита ${self.settings.daily_loss_usd:g}"
+                        f"дневной убыток {self.state.day_pnl_usd:.2f}$ достиг лимита ${self.loss_cap():g}"
                     )
         self.state.log.append(asdict(rec))
         del self.state.log[:-TRADE_LOG_KEEP]
@@ -834,7 +852,7 @@ class Trader:
 
         if side == "buy":
             available = float(free.get(quote) or 0) + self.parked(name, quote)  # 💰 копилку заберём перед покупкой
-            cost = parse_amount(amount_spec, min(available, self.settings.max_trade_usd))
+            cost = parse_amount(amount_spec, min(available, self.trade_cap()))
             self._check_funds(name, cost, available, quote, warnings)
             self._check_limits(cost, True, source)
             wall = self.coin_wall(name, coin)
@@ -888,7 +906,7 @@ class Trader:
         warnings = []
         if side == "buy":
             available = float(free.get(quote) or 0) + self.parked(name, quote)  # 💰 + копилка
-            cost = parse_amount(amount_spec, min(available, self.settings.max_trade_usd))
+            cost = parse_amount(amount_spec, min(available, self.trade_cap()))
             self._check_funds(name, cost, available, quote, warnings)
             self._check_limits(cost, True, source)
             wall = self.coin_wall(name, coin)
@@ -1167,7 +1185,7 @@ class Trader:
                     free = await self.free(name, start) if name in self.working else 0.0
                 except Exception:
                     free = 0.0
-            cap = self.settings.max_trade_usd if amount is None else min(amount, self.settings.max_trade_usd)
+            cap = self.trade_cap() if amount is None else min(amount, self.trade_cap())
             amount = min(cap, free * 0.998)
             note = ""
             if not self.state.live and amount < cap * 0.5:
@@ -1273,7 +1291,7 @@ class Trader:
         занижает прибыль, и берём оценку по лучшим ценам.
         """
         d = opp.depth
-        if d is not None and d.filled and d.amount_usd <= self.settings.max_trade_usd * 1.01:
+        if d is not None and d.filled and d.amount_usd <= self.trade_cap() * 1.01:
             return d.profit_percent
         return opp.net_percent
 
@@ -1590,9 +1608,9 @@ class Trader:
                 lines.append(f"  ⛔ {html.escape(self.scanner.display_name(n))}: {html.escape(why)}")
         lines.append(
             f"Сегодня: сделок {st.day_trades} из {s.daily_trades:g}, результат циклов {st.day_pnl_usd:+.4f}$ "
-            f"(лимит убытка ${s.daily_loss_usd:g})"
+            f"(лимит убытка ${self.loss_cap():g})"
         )
-        lines.append(f"Лимит на сделку: ${s.max_trade_usd:g} · допустимое ухудшение цены {s.max_slippage_percent:g}%")
+        lines.append(f"Лимит на сделку: ${self.trade_cap():g} · допустимое ухудшение цены {s.max_slippage_percent:g}%")
         lines.append(
             "\n<code>/buy bybit BTC 5</code> — купить BTC на 5 USDT\n"
             "<code>/sell bybit BTC all</code> — продать (число, all или 50%)\n"

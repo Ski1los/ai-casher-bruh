@@ -292,6 +292,9 @@ class Autonomy:
                     f"включаю, верни ≤${HARD_MAX_TRADE:g} и ≤${HARD_DAILY_LOSS:g} (/set)")
         if b.duplicate_running():
             return "работают две копии бота (/doctor)"
+        shield = b.capital.block_reason(now) if getattr(b, "capital", None) is not None else None
+        if shield:
+            return shield
         if t.state.auto:
             return "включены треугольники — они на тех же деньгах"
         return self._evidence_block(ev, "pilot", now)

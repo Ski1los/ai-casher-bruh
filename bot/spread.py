@@ -274,8 +274,11 @@ class Spread:
         if self.live and not self.b.transfers.st["allowed"]:
             out.append("в реальном режиме нужны разрешённые переводы: /transfer → «🔓 Разрешить переводы»")
         t._roll_day()
-        if self.live and t.state.day_pnl_usd <= -self.b.settings.daily_loss_usd:
-            out.append(f"дневной убыток достиг лимита ${self.b.settings.daily_loss_usd:g} — продолжу завтра")
+        if self.live and t.state.day_pnl_usd <= -t.loss_cap():
+            out.append(f"дневной убыток достиг лимита ${t.loss_cap():g} — продолжу завтра")
+        shield = t.capital.buy_block() if self.live and t.capital is not None else None
+        if shield:
+            out.append(shield)
         until = float(self.st.get("paused_until") or 0)
         if self.live and until > time.time():
             out.append("🛡 Страж прибыли: настоящие сделки спреда доказанно теряют — пауза до "
@@ -372,7 +375,7 @@ class Spread:
             free = await t.spendable(src, quote)  # + 💰 копилка: перед покупкой бот заберёт
         except Exception as e:
             return ev.no("error", f"баланс {self.name(src)}: {human_error(e)}")
-        cap = min(float(st["max_usd"]), float(b.settings.max_trade_usd), float(tf.st["max_usd"]))
+        cap = min(float(st["max_usd"]), float(b.trader.trade_cap()), float(tf.st["max_usd"]))
         usd = math.floor(min(cap, free * 0.995) * 100) / 100
         need = max(min_cost_a, min_cost_b * 1.05, 1.0)
         if usd < need:
@@ -645,7 +648,7 @@ class Spread:
                                           f"{run['coin']} {run['src']}→{run['dst']}", live, float(run["spent"]), quote,
                                           received, quote, float(run["spent"]), pnl_usd=run["pnl"], source="spread",
                                           note=note))
-        if live and self.b.trader.state.day_pnl_usd <= -self.b.settings.daily_loss_usd and self.st["on"]:
+        if live and self.b.trader.state.day_pnl_usd <= -self.b.trader.loss_cap() and self.st["on"]:
             self.st["on"] = False
             run["note"] = (run.get("note") or "") + " · дневной лимит убытка: спред выключен до /spread on"
         return self.run_text(run)

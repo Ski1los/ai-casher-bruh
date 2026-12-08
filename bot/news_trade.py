@@ -161,8 +161,11 @@ class NewsTrader:
         if not t.state.live:
             return "бот в тестовом режиме (/live)"
         t._roll_day()
-        if t.state.day_pnl_usd <= -self.b.settings.daily_loss_usd:
-            return f"дневной убыток достиг лимита ${self.b.settings.daily_loss_usd:g}"
+        if t.state.day_pnl_usd <= -t.loss_cap():
+            return f"дневной убыток достиг лимита ${t.loss_cap():g}"
+        shield = t.capital.buy_block() if t.capital is not None else None
+        if shield:
+            return shield
         if float(self.st.get("paused_until") or 0) > time.time():
             return "🛡 Страж прибыли: настоящие сделки по новостям доказанно теряют — пауза 3 дня (снять: /profit)"
         return None
@@ -313,7 +316,7 @@ class NewsTrader:
     def _size(self, live: bool, free: float) -> float:
         s = self.b.settings
         if live:
-            return round(min(free, s.max_trade_usd, REAL_CAP), 2)
+            return round(min(free, self.b.trader.trade_cap(), REAL_CAP), 2)
         st = self.st
         return round(min(float(st["cash"]), s.max_trade_usd, max(2.0, DEMO_START / MAX_OPEN)), 2)
 
@@ -485,8 +488,8 @@ class NewsTrader:
             t._roll_day()
             if st["streak"] >= LOSS_STREAK:
                 reason = f"{LOSS_STREAK} реальные сделки подряд в минус"
-            elif t.state.day_pnl_usd <= -self.b.settings.daily_loss_usd:
-                reason = f"дневной убыток достиг лимита ${self.b.settings.daily_loss_usd:g}"
+            elif t.state.day_pnl_usd <= -t.loss_cap():
+                reason = f"дневной убыток достиг лимита ${t.loss_cap():g}"
             if reason:
                 st["streak"] = 0
                 if st["real"]:
