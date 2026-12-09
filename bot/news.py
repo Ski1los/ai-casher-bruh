@@ -858,8 +858,12 @@ class News:
         return [m for m in self.macro if now - MACRO_AFTER <= m["at"] <= now + hours * 3600]
 
     def pause(self, now: float | None = None) -> tuple[float, str] | None:
-        """⏸ Новых покупок не открывать: макро-окно или шторм в новостях."""
+        """⏸ Новых покупок не открывать: обвал рынка (🧠 мозг рынка), макро-окно или шторм в новостях."""
         now = time.time() if now is None else now
+        brain = getattr(self.b, "brain", None)
+        bp = brain.pause(now) if brain is not None else None
+        if bp:
+            return bp
         if not self.st["on"]:
             return None
         m = self.macro_now(now)
