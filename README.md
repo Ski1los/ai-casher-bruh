@@ -1299,7 +1299,7 @@ Render на бесплатном тарифе считает **весь** тра
 спред перестаёт открывать реальные сделки, торговля по новостям уходит обратно на демо и продолжает учиться.
 Снять паузу — кнопкой в `/profit`.
 
-## 🤖 v62: ещё 3 бесплатных умных ИИ и меньше «429» от DexScreener
+## 🤖 v62: ещё 2 бесплатных умных ИИ и меньше «429» от DexScreener
 
 **Новые бесплатные ИИ** (все — регистрация по почте/Google/GitHub, без телефона и карты; проверено по каталогу
 free-llm.com, декабрь 2026). Ключ кладётся в Render → Environment (и в `.env` на Wispbyte), в чат не присылать:
@@ -1307,11 +1307,11 @@ free-llm.com, декабрь 2026). Ключ кладётся в Render → Envi
 | ИИ | Переменная | Что бесплатно |
 |---|---|---|
 | Kilo AI Gateway — [kilo.ai](https://kilo.ai) | `KILO_API_KEY` | NVIDIA Nemotron 3 Ultra 550B, Kilo Auto (только `:free`), ≈200 вопросов в час |
-| Cohere — [dashboard.cohere.com](https://dashboard.cohere.com/api-keys) | `COHERE_API_KEY` | Command A Reasoning 111B, 1000 вопросов в месяц (зовём последним, бережём) |
 | Inception — [platform.inceptionlabs.ai](https://platform.inceptionlabs.ai) | `INCEPTION_API_KEY` | Mercury 3 — очень быстрый, 100 млн токенов разово |
 
 Обновлены модели у старых: Gemini — 3.x Flash (2.5 новым аккаунтам закрыт), OpenRouter — Nemotron 3 Ultra и
 Gemma 4 31B (раньше Gemma 31B по ошибке считалась «маленькой» из-за «1b» в названии). Список и статус — `/council keys`.
+Cohere пробовали и убрали: при регистрации просит платёжные данные.
 
 **Меньше ошибок «слишком много запросов».** Копитрейдинг, пульс, снайпер и мемкоины раньше стучались в
 DexScreener/GeckoTerminal одновременно пачками. Теперь запросы идут ровной очередью (DexScreener ≈3 в секунду,

@@ -161,17 +161,6 @@ PROVIDERS: dict[str, dict] = {
         "free": "Nemotron 3 Ultra 550B и Kilo Auto бесплатно, ≈200 вопросов в час; вход через GitHub/Google",
         "access": "nophone",
     },
-    "cohere": {
-        "title": "Cohere Command A",
-        "base": "https://api.cohere.ai/compatibility/v1",
-        "env": "COHERE_API_KEY",
-        "prefix": None,
-        "prefer": ["command-a-reasoning", "command-a-plus", "command-a-03"],
-        "fallback": ["command-a-reasoning-08-2025", "command-a-03-2025"],
-        "signup": "https://dashboard.cohere.com/api-keys",
-        "free": "Command A Reasoning (111B) бесплатно: 1000 вопросов в месяц, без карты — бот зовёт его последним, когда другие заняты",
-        "access": "nophone",
-    },
     "inception": {
         "title": "Inception Mercury",
         "base": "https://api.inceptionlabs.ai/v1",
@@ -224,7 +213,6 @@ EXTRA_ENV = {  # синонимы имён переменных
     "gigachat": ("GIGACHAT_AUTH_KEY", "GIGACHAT_CREDENTIALS", "GIGACHAT_API_KEY"),
     "zai": ("ZAI_API_KEY", "ZHIPU_API_KEY", "GLM_API_KEY"),
     "cloudflare": ("CLOUDFLARE_API_TOKEN", "CF_API_TOKEN"),
-    "cohere": ("COHERE_API_KEY", "CO_API_KEY"),
 }
 GIGACHAT_AUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
 RU_CA_FILE = Path(__file__).parent / "certs" / "russian_trusted_root_ca.pem"  # корневой сертификат Минцифры (Сбер)

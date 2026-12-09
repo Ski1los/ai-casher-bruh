@@ -1,5 +1,5 @@
 """v62: ровная очередь к DexScreener/GeckoTerminal (меньше 429), снайпер не выкидывает токен из-за 429,
-новые бесплатные ИИ (Kilo, Cohere, Inception) и свежие модели Gemini/OpenRouter."""
+новые бесплатные ИИ (Kilo, Inception; Cohere убран — просит карту) и свежие модели Gemini/OpenRouter."""
 
 from __future__ import annotations
 
@@ -49,17 +49,16 @@ def test_turn_keeps_pace_and_ban_is_shared(monkeypatch):
 
 
 def test_new_free_ais_need_no_phone_and_pick_free_models():
-    for name in ("kilo", "cohere", "inception"):
+    assert "cohere" not in PROVIDERS  # при регистрации просит платёжные данные — не бесплатно
+    for name in ("kilo", "inception"):
         assert PROVIDERS[name]["access"] in ACCESS and PROVIDERS[name]["access"] == "nophone"
-    eps = endpoints_from_env({"KILO_API_KEY": "k1", "COHERE_API_KEY": "c1", "INCEPTION_API_KEY": "i1"})
-    assert [e.provider for e in eps] == ["kilo", "cohere", "inception"]
+    eps = endpoints_from_env({"KILO_API_KEY": "k1", "INCEPTION_API_KEY": "i1"})
+    assert [e.provider for e in eps] == ["kilo", "inception"]
     assert endpoints_from_env({}) == []  # без ключей — ничего не включаем сами
-    assert endpoints_from_env({"CO_API_KEY": "c2"})[0].provider == "cohere"
     ids = ["anthropic/claude-x", "kilo-auto/free", "nvidia/nemotron-3-ultra-550b-a55b:free", "openai/gpt-5"]
     assert pick_model("kilo", ids) == "nvidia/nemotron-3-ultra-550b-a55b:free"
     assert pick_model("kilo", ["openai/gpt-5", "kilo-auto/free"]) == "kilo-auto/free"
     assert pick_model("kilo", ["openai/gpt-5"]) is None  # платные не берём
-    assert pick_model("cohere", ["command-r-08-2024", "command-a-reasoning-08-2025"]) == "command-a-reasoning-08-2025"
     assert pick_model("openrouter", ["x/paid", "google/gemma-4-31b-it:free", "openrouter/free"]) == \
         "google/gemma-4-31b-it:free"
     from bot.ai import SMALL_MODEL_RE
