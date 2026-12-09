@@ -28,8 +28,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-FAST_ORDER = ("groq", "cerebras", "cloudflare", "gigachat", "zai", "openrouter", "nvidia", "gemini", "ollama",
-              "deepseek", "yandex", "custom")
+FAST_ORDER = ("groq", "cerebras", "inception", "cloudflare", "gigachat", "zai", "openrouter", "kilo", "nvidia", "gemini",
+              "ollama", "cohere", "deepseek", "yandex", "custom")  # Cohere в конце: 1000 вопросов в месяц — бережём
 TIMEOUT = 12.0
 CACHE_SEC = 600
 DAY_MAX = 300                 # своих запросов в день (у ИИ-помощника — свой лимит)

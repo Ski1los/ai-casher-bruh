@@ -896,6 +896,11 @@ class Sniper:
             pairs = await self.b.copy._pairs(list(due))
         except Exception as e:
             self.last_error = f"повторная проверка: {e}"[:160]
+            # DexScreener не ответил (часто «слишком много запросов») — это не «пропала цена»: кандидат ждёт
+            # следующего шага, пока не вышло время перепроверки (раньше такие токены выкидывались зря)
+            due = {m: x for m, x in due.items() if now - x["at"] > CONFIRM_MAX_SEC}
+            if not due:
+                return []
             pairs = {}
         events = []
         for mint, x in due.items():

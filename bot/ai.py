@@ -60,8 +60,8 @@ PROVIDERS: dict[str, dict] = {
         "env": "OPENROUTER_API_KEY",
         "prefix": "sk-or-",
         # самые умные бесплатные (:free) — сначала DeepSeek; openrouter/free = «любая свободная», если их нет
-        "prefer": ["deepseek-v4", "deepseek", "qwen3", "kimi", "glm", "gpt-oss-120b:free", "openrouter/free", "gemma",
-                   "llama"],
+        "prefer": ["deepseek-v4", "deepseek", "qwen3", "kimi", "glm", "nemotron-3-ultra", "gpt-oss-120b:free",
+                   "gemma-4-31b", "openrouter/free", "gemma", "llama"],
         "only_free": True,
         "fallback": ["openrouter/free"],
     },
@@ -71,7 +71,8 @@ PROVIDERS: dict[str, dict] = {
         "env": "GEMINI_API_KEY",
         "prefix": ("AQ.", "AIza"),
         "prefer": ["flash"],
-        "fallback": ["gemini-2.5-flash"],
+        # 2.5 закрыт для новых аккаунтов (декабрь 2026) — запасные из живых бесплатных
+        "fallback": ["gemini-3.8-flash", "gemini-3-flash-preview", "gemini-2.5-flash"],
     },
     # --- v37: ещё бесплатные «мозги». Все OpenAI-совместимые: тот же код, другой адрес. -----------------
     "cerebras": {
@@ -82,7 +83,7 @@ PROVIDERS: dict[str, dict] = {
         "prefer": ["gpt-oss-120b", "qwen-3-235b", "zai-glm", "llama-3.3-70b", "llama"],
         "fallback": ["gpt-oss-120b"],
         "signup": "https://cloud.cerebras.ai",
-        "free": "самый быстрый; новым аккаунтам могут попросить карту (пробные $5)",
+        "free": "очень быстрый; новым аккаунтам теперь нужна карта (пробные $5 на 30 дней) — старые ключи работают",
         "access": "nophone",
     },
     "nvidia": {
@@ -146,6 +147,42 @@ PROVIDERS: dict[str, dict] = {
         "free": "Qwen 3.8, GPT-OSS 120B бесплатно, 10 000 «нейронов» в день; нужен ещё CLOUDFLARE_ACCOUNT_ID",
         "access": "nophone",
     },
+    # --- v61: ещё бесплатные умные ИИ (проверено по каталогу free-llm.com, декабрь 2026) ---------------------
+    "kilo": {
+        "title": "Kilo (Nemotron Ultra)",
+        "base": "https://ai-gateway.kilo.ai/api/v1",
+        "env": "KILO_API_KEY",
+        "prefix": None,
+        "prefer": ["nemotron-3-ultra", "kilo-auto/free", "nemotron-3.5-super", "ernie-5.5", "nemotron"],
+        "only_free": True,  # только бесплатные модели (:free и kilo-auto/free)
+        "free_ids": ("kilo-auto/free",),
+        "fallback": ["nvidia/nemotron-3-ultra-550b-a55b:free", "kilo-auto/free"],
+        "signup": "https://kilo.ai",
+        "free": "Nemotron 3 Ultra 550B и Kilo Auto бесплатно, ≈200 вопросов в час; вход через GitHub/Google",
+        "access": "nophone",
+    },
+    "cohere": {
+        "title": "Cohere Command A",
+        "base": "https://api.cohere.ai/compatibility/v1",
+        "env": "COHERE_API_KEY",
+        "prefix": None,
+        "prefer": ["command-a-reasoning", "command-a-plus", "command-a-03"],
+        "fallback": ["command-a-reasoning-08-2025", "command-a-03-2025"],
+        "signup": "https://dashboard.cohere.com/api-keys",
+        "free": "Command A Reasoning (111B) бесплатно: 1000 вопросов в месяц, без карты — бот зовёт его последним, когда другие заняты",
+        "access": "nophone",
+    },
+    "inception": {
+        "title": "Inception Mercury",
+        "base": "https://api.inceptionlabs.ai/v1",
+        "env": "INCEPTION_API_KEY",
+        "prefix": None,
+        "prefer": ["mercury-3", "mercury-2.5", "mercury"],
+        "fallback": ["mercury-3", "mercury-2.5"],
+        "signup": "https://platform.inceptionlabs.ai",
+        "free": "Mercury — один из самых быстрых: 100 млн токенов разово при регистрации (хватит на месяцы)",
+        "access": "nophone",
+    },
     # --- v38: российские ИИ (вход по номеру РФ) ------------------------------------------------------------
     "gigachat": {
         "title": "GigaChat (Сбер)",
@@ -187,6 +224,7 @@ EXTRA_ENV = {  # синонимы имён переменных
     "gigachat": ("GIGACHAT_AUTH_KEY", "GIGACHAT_CREDENTIALS", "GIGACHAT_API_KEY"),
     "zai": ("ZAI_API_KEY", "ZHIPU_API_KEY", "GLM_API_KEY"),
     "cloudflare": ("CLOUDFLARE_API_TOKEN", "CF_API_TOKEN"),
+    "cohere": ("COHERE_API_KEY", "CO_API_KEY"),
 }
 GIGACHAT_AUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
 RU_CA_FILE = Path(__file__).parent / "certs" / "russian_trusted_root_ca.pem"  # корневой сертификат Минцифры (Сбер)
@@ -203,7 +241,8 @@ def ru_ssl() -> ssl.SSLContext:
     return _RU_SSL
 # Модели, которые не умеют в обычный чат
 SKIP_MODELS = ("whisper", "tts", "guard", "embed", "image", "vision", "audio", "live", "orpheus",
-               "transcribe", "compound", "safeguard", "lite", "nano", "8b", "1b", "3b")
+               "transcribe", "compound", "safeguard", "lite", "nano")
+SMALL_MODEL_RE = re.compile(r"(?<![\d.])[138]b(?![a-z])")  # 1b/3b/8b/a3b — слабые; но не «31b» (Gemma 4 31B умная)
 
 MAX_CONTEXT_CHARS = 9_000  # ≈3 тыс. токенов: вместе с ответом влезает в бесплатный лимит Groq 8K токенов/мин
 HISTORY_TURNS = 3  # сколько последних вопросов-ответов помнить в чате
@@ -425,9 +464,10 @@ def pick_model(provider: str, ids: list[str], dead: set | None = None) -> str | 
     """Выбирает лучшую доступную модель по списку предпочтений провайдера."""
     dead = dead or set()
     p = PROVIDERS.get(provider, {})
-    clean = [i for i in ids if i not in dead and not any(s in i.lower() for s in SKIP_MODELS)]
+    clean = [i for i in ids if i not in dead and not any(s in i.lower() for s in SKIP_MODELS)
+             and not SMALL_MODEL_RE.search(i.lower())]
     if p.get("only_free"):
-        clean = [i for i in clean if i.endswith(":free") or i == "openrouter/free"]
+        clean = [i for i in clean if i.endswith(":free") or i in p.get("free_ids", ("openrouter/free",))]
     for pattern in p.get("prefer", []):
         matches = [i for i in clean if pattern in i.lower()]
         if p.get("strict"):  # только точно бесплатные модели: «flashx» у Z.ai уже платная
