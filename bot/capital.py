@@ -55,6 +55,15 @@ WITHDRAW_ASK = 0.10            # упал на 10% и $5 за одну пров�
 MIN_BASE = 1.0                 # меньше $1 на бирже — щит ждёт денег
 TRANSIT_MAX_SEC = 24 * 3600    # перевод «в пути» дольше суток уже не считаем (застрял — пусть щит видит)
 EVENTS_KEEP = 10
+# v63 🪜 Ступени: доля капитала на одну сделку растёт, только когда бот ДОКАЗАЛ плюс настоящими сделками автопилота,
+# и сразу падает при неудачах. Предел сверху — всегда /set max_trade.
+STEPS = (  # (название, доля капитала на сделку, сделок нужно, доля в плюс, средняя сделка %, капитал ≥ вложено ×)
+    ("🥉 Ступень 1 · старт", TRADE_SHARE, 0, 0.0, -100.0, 0.0),
+    ("🥈 Ступень 2 · проверен", 1 / 3, 8, 0.6, 0.05, 1.0),
+    ("🥇 Ступень 3 · доказал плюс", 0.5, 20, 0.6, 0.3, 1.03),
+)
+STEP_WINDOW = 20               # судим по последним 20 настоящим сделкам
+STEP_DROP_LOSSES = 3           # 3 убытка подряд — на ступень ниже
 
 LEVELS = {
     "wait": ("⚪", "ждёт денег на бирже"),
@@ -69,7 +78,7 @@ LEVELS = {
 def new_state() -> dict:
     return {"on": True, "risk": RISK_DEFAULT, "base": 0.0, "peak": 0.0, "eq": 0.0, "at": 0.0, "stopped": False,
             "stop_at": 0.0, "pause_until": 0.0, "pause_why": "", "marks": [], "events": [], "deposits": 0.0,
-            "started": 0.0}
+            "started": 0.0, "step": 0}
 
 
 def money(x: float) -> str:
@@ -159,12 +168,41 @@ class Capital:
             return f"🛡 щит капитала: {LEVELS[lv][1]} (/capital)"
         return None
 
+    def real_rets(self) -> list[float]:
+        """% настоящих сделок автопилота (старые → новые)."""
+        try:
+            from .profit import _scalp_trades
+            return _scalp_trades(self.b, True)[0]
+        except Exception as e:  # нет журнала — ступень 1
+            log.info("Ступени: %s", e)
+            return []
+
+    def step(self, rets: list[float] | None = None) -> int:
+        """🪜 Какую ступень бот заслужил фактами: 0 — старт, 1 — проверен, 2 — доказал плюс."""
+        st = self.st
+        rets = (self.real_rets() if rets is None else rets)[-STEP_WINDOW:]
+        if self.level() == "careful" or st["base"] < MIN_BASE:
+            return 0
+        got = 0
+        for i, (_n, _share, need, win, avg, grow) in enumerate(STEPS):
+            if i == 0:
+                continue
+            if (len(rets) >= need and sum(r > 0 for r in rets) / len(rets) >= win
+                    and sum(rets) / len(rets) >= avg and st["eq"] >= st["base"] * grow):
+                got = i
+        if got and len(rets) >= STEP_DROP_LOSSES and all(r <= 0 for r in rets[-STEP_DROP_LOSSES:]):
+            got -= 1  # полоса неудач — ступенью ниже, пока не исправится
+        return got
+
+    def share(self) -> float:
+        return STEPS[self.step()][1]
+
     def trade_cap(self) -> float:
         s = self.b.settings
         cap = float(s.max_trade_usd)
         if not self.armed:
             return cap
-        cap = min(cap, self.st["eq"] * TRADE_SHARE)  # стоп и паузу ловит buy_block — здесь только размер
+        cap = min(cap, self.st["eq"] * self.share())  # стоп и паузу ловит buy_block — здесь только размер
         if self.level() == "careful":
             cap *= CAREFUL_MULT
         return max(0.0, round(cap, 2))
@@ -258,6 +296,17 @@ class Capital:
                         f"{money(self.floor())}). Дальше сделки вдвое меньше — меньше потерь, пока полоса неудач.", False))
         elif lv == "ok" and was == "careful":
             self._event("снова норма", now)
+        step = self.step()
+        old = int(st.get("step") or 0)
+        if step != old:
+            st["step"] = step
+            name, share = STEPS[step][0], STEPS[step][1]
+            up = step > old
+            self._event(f"{'вверх' if up else 'вниз'}: {name}", now)
+            out.append(((f"🪜 <b>Новая ступень: {name}</b> — бот доказал плюс настоящими сделками. " if up else
+                         f"🪜 <b>Ступенью ниже: {name}</b> — были неудачи, размер сделок уменьшен. ")
+                        + f"Теперь одна сделка — до {share:.0%} капитала (≈{money(self.trade_cap())}, не больше "
+                        f"/set max_trade ${self.b.settings.max_trade_usd:g}). Подробно: /capital", False))
         return out
 
     # --- действия владельца -----------------------------------------------------------------------
@@ -306,6 +355,20 @@ class Capital:
                 f"Пол {money(self.floor())}: если капитал опустится до него, бот остановит все новые покупки. "
                 f"Половина прибыли сверх вложенного запирается — пол растёт вместе с ней. Подробно: /capital")
 
+    def steps_text(self) -> str:
+        rets = self.real_rets()[-STEP_WINDOW:]
+        cur = self.step(rets)
+        name, share = STEPS[cur][0], STEPS[cur][1]
+        lines = [f"\n🪜 <b>{name}</b>: одна сделка до {share:.0%} капитала"]
+        if rets:
+            lines.append(f"Настоящих сделок автопилота: {len(rets)}, в плюс {sum(r > 0 for r in rets)}, "
+                         f"в среднем {sum(rets) / len(rets):+.2f}%")
+        if cur + 1 < len(STEPS):
+            n2, sh2, need, win, avg, grow = STEPS[cur + 1]
+            lines.append(f"Следующая — {n2} (до {sh2:.0%}): от {need} сделок, ≥{win:.0%} в плюс, средняя ≥{avg:+g}%"
+                         + (f", капитал ≥ вложено +{(grow - 1) * 100:.0f}%" if grow > 1 else ", капитал не в минусе"))
+        return "\n".join(lines)
+
     def status_dict(self, now: float | None = None) -> dict:
         now = time.time() if now is None else now
         st = self.st
@@ -313,7 +376,8 @@ class Capital:
         return {"on": st["on"], "level": lv, "icon": LEVELS[lv][0], "level_text": LEVELS[lv][1], "risk": st["risk"],
                 "invested": round(st["base"], 2), "equity": round(st["eq"], 2), "peak": round(st["peak"], 2),
                 "floor": round(self.floor(), 2), "trade_cap": self.trade_cap(), "loss_cap": self.loss_cap(),
-                "armed": self.armed, "pause_until": st["pause_until"] if lv == "pause" else 0}
+                "armed": self.armed, "pause_until": st["pause_until"] if lv == "pause" else 0,
+                "step": STEPS[self.step()][0]}
 
     def short_line(self) -> str:
         st = self.st
@@ -356,6 +420,8 @@ class Capital:
         elif st["on"]:
             lines.append("\nДенег на биржах пока не вижу (или ключ не работает). Как только пополнишь Bybit/BingX — "
                          "щит сам запомнит сумму и начнёт её охранять.")
+        if st["on"] and st["base"] >= MIN_BASE:
+            lines.append(self.steps_text())
         if st["on"]:
             if t.state.live:
                 lines.append(f"\nЛимиты сейчас: до <b>{money(self.trade_cap())}</b> на сделку, убыток до "
@@ -370,8 +436,8 @@ class Capital:
             for r in rows[:5]:
                 lines.append(f"• {html.escape(r['title'])}: <b>${r['usd']:g}</b>")
         lines.append("\n<b>Правила:</b> пол = вложено − риск; половина прибыли запирается (пол растёт); потрачено >½ "
-                     "запаса — сделки вдвое меньше; −5% за сутки — пауза 12 ч; одна сделка ≤ 1/5 капитала, убыток в день "
-                     "≤ 3% вложенного; пополнения не считаются прибылью; проверка раз в 15 минут.")
+                     "запаса — сделки вдвое меньше; −5% за сутки — пауза 12 ч; одна сделка ≤ 1/5 капитала (на ступенях 2–3 — до 1/3 и 1/2), "
+                     "убыток в день ≤ 3% вложенного; пополнения не считаются прибылью; проверка раз в 15 минут.")
         lines.append("<i>Честно: прибыль это не гарантирует и не спасает от проблем самой биржи. Зато медленно слить "
                      "депозит в ноль бот не даст.</i>")
         if st["events"]:

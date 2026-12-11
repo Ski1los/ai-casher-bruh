@@ -97,6 +97,12 @@ REAL_USD = 2.0
 REAL_MAX_USD = 10.0
 REAL_DAY_LOSS = 3.0
 REAL_MAX_OPEN = 2
+# v63 🧪💵 пробные реальные сделки: пока источник не сдал экзамен (мало демо-сделок), но сигнал самый сильный —
+# крошечная настоящая сделка. Так бот учится на реальных исполнениях (проскальзывание, задержки), а риск — копейки.
+TRIAL_USD = 1.0               # пробная сделка — $1 (или меньше, если ты поставил /sniper size меньше)
+TRIAL_SCORE = 85              # только оценка 85+ …
+TRIAL_DAY = 3                 # … не больше 3 пробных в день …
+TRIAL_OPEN = 1                # … и не больше одной открытой пробной; ИИ-судья должен сказать «брать»
 LOSS_STREAK = 2
 GRAD_N, GRAD_AVG, GRAD_WIN = 8, 5.0, 0.4
 BAND_N = 15
@@ -190,7 +196,7 @@ def new_state() -> dict:
             "day": ["", 0, 0.0, 0.0, DEMO_START], "streak": 0, "real_usd": REAL_USD, "reverted": "", "checked": 0,
             "found": 0, "last_step": 0.0, "notes": [], "exit": dict(sx.DEFAULT_EXIT), "paths": [], "after": {},
             "tune": {}, "pause_until": 0.0, "pause_why": "", "sol": [], "dstreak": 0, "ai": new_stats(),
-            "ai_shadow": {}, "recheck": {}, "locks": {}, "confirmed": [0, 0]}
+            "ai_shadow": {}, "recheck": {}, "locks": {}, "confirmed": [0, 0], "trial": ["", 0]}
 
 
 def _short(mint: str) -> str:
@@ -686,6 +692,34 @@ class Sniper:
         n, total, wins = self.st["srcs"].get(src, [0, 0.0, 0])
         return n >= GRAD_N and total / n >= GRAD_AVG and wins / n >= GRAD_WIN
 
+    def trial_why(self, src: str, score: float | None, now: float) -> str | None:
+        """Можно ли пробную реальную сделку для источника без экзамена. None — можно, иначе почему нет."""
+        st = self.st
+        n = st["srcs"].get(src, [0, 0.0, 0])[0]
+        if self.passed(src):
+            return "источник сдал экзамен — обычная сделка"
+        if n >= GRAD_N:
+            return "источник провалил экзамен на демо"
+        if score is None or score < TRIAL_SCORE:
+            return f"пробные — только при оценке {TRIAL_SCORE}+"
+        t = st.setdefault("trial", ["", 0])
+        if t[0] != _day(now):
+            t[:] = [_day(now), 0]
+        if t[1] >= TRIAL_DAY:
+            return f"уже {TRIAL_DAY} пробные сделки сегодня"
+        if sum(1 for p in st["open"].values() if p["live"] and p.get("trial")) >= TRIAL_OPEN:
+            return "пробная сделка уже открыта"
+        return None
+
+    def _mark_trial(self, mint: str, now: float) -> None:
+        pos = self.st["open"].get(mint)
+        if pos and pos["live"]:
+            pos["trial"] = True
+            t = self.st.setdefault("trial", ["", 0])
+            if t[0] != _day(now):
+                t[:] = [_day(now), 0]
+            t[1] += 1
+
     def real_ready(self) -> str | None:
         """Можно ли сейчас реальную сделку. None — можно, иначе почему нет."""
         st = self.st
@@ -779,9 +813,13 @@ class Sniper:
         pre = assess(f, chain, None, self.src_avg(), st["min_score"], avoid)
         if pre["blocks"]:
             return fail(self._block_why(pre), pre["blocks"][0], a=pre)
-        live = self.real_ready() is None and self.passed(src)
-        usd = self._size(live, pre["score"], pair.liquidity_usd)
-        res.update(usd=usd, live=live)
+        ready = self.real_ready() is None
+        live = ready and self.passed(src)
+        trial = ready and not live and self.trial_why(src, pre["score"], now) is None
+        usd = self._size(live or trial, pre["score"], pair.liquidity_usd)
+        if trial:
+            usd = round(min(usd, TRIAL_USD), 2)
+        res.update(usd=usd, live=live or trial, trial=trial)
         sol = await self.b.copy.sol_usd()
         if not sol:
             return fail("нет цены SOL", "price", a=pre)
@@ -820,6 +858,9 @@ class Sniper:
             return fail(self._block_why(a), a["blocks"][0])
         if a["score"] < st["min_score"]:
             return fail(self._score_why(a), "score")
+        if res.get("trial") and (a["score"] < TRIAL_SCORE or not v or v.get("verdict") != "buy"):
+            # пробная — только если и итоговая оценка 85+, и ИИ-судья сказал «брать»; иначе — на демо
+            res.update(live=False, trial=False, usd=self._size(False, a["score"], pair.liquidity_usd))
         res["ok"] = True
         return res
 
@@ -930,9 +971,13 @@ class Sniper:
                 self._skip(r["sym"], why, now, src, "limit")
                 return None
             live, usd = r["live"], r["usd"]
-            if live and self.real_ready() is not None:
+            if live and (self.real_ready() is not None
+                         or (r.get("trial") and self.trial_why(src, r["a"]["score"], now) is not None)):
                 live, usd = False, self._size(False, r["a"]["score"], r["pair"].liquidity_usd)
-            return await self._open(c, r["f"], r["pair"], r["a"], r["rt"] or 0.0, usd, live, now, src, r["ai"])
+            e = await self._open(c, r["f"], r["pair"], r["a"], r["rt"] or 0.0, usd, live, now, src, r["ai"])
+            if live and r.get("trial"):
+                self._mark_trial(mint, now)
+            return e
 
     def equity(self) -> float:
         st = self.st
@@ -1134,15 +1179,17 @@ class Sniper:
                 st["pause_why"] = f"{PAUSE_STREAK} сделки подряд в минус"
                 st["dstreak"] = 0
                 pause_note = f"\n⏸ {PAUSE_STREAK} сделки подряд в минус — 2 часа без новых покупок (рынок не мой)"
-            s[0] += 1
-            s[1] = round(s[1] + pct, 3)
-            s[2] += pct > 0
-            self.judge.book(pos.get("ai"), pct)
-            bnd = st["bands"].setdefault(band(pos["score"]), [0, 0.0, 0])
-            bnd[0] += 1
-            bnd[1] = round(bnd[1] + pct, 3)
-            bnd[2] += pct > 0
-        else:
+        # 🎓 v63: учимся на КАЖДОЙ сделке — и демо, и настоящей (раньше настоящие в учёт не шли, а они честнее:
+        # там реальное проскальзывание и задержки). Экзамен источника, точность ИИ-судьи, полосы оценок.
+        s[0] += 1
+        s[1] = round(s[1] + pct, 3)
+        s[2] += pct > 0
+        self.judge.book(pos.get("ai"), pct)
+        bnd = st["bands"].setdefault(band(pos["score"]), [0, 0.0, 0])
+        bnd[0] += 1
+        bnd[1] = round(bnd[1] + pct, 3)
+        bnd[2] += pct > 0
+        if pos["live"]:
             d = self._roll_day(now)
             d[2] = round(d[2] + total, 2)
             st["streak"] = 0 if total > 0 else st["streak"] + 1
@@ -1327,9 +1374,12 @@ class Sniper:
         async with self._open_lock:
             if mint in st["open"] or self._limit_why(now):
                 return "Не куплю: лимит позиций или токен уже куплен."
-            live = r["ok"] and r["live"] and self.real_ready() is None
+            live = r["ok"] and r["live"] and self.real_ready() is None and not (
+                r.get("trial") and self.trial_why(r["src"], r["a"]["score"], now) is not None)
             usd = r["usd"] if live else self._size(False, r["a"]["score"], r["pair"].liquidity_usd)
             e = await self._open(c, r["f"], r["pair"], r["a"], r["rt"] or 0.0, usd, live, now, "manual", r["ai"])
+            if live and r.get("trial"):
+                self._mark_trial(mint, now)
         if mint not in st["open"]:
             return "Не купил: " + (st["skips"][-1]["why"] if st["skips"] else "неизвестная ошибка")
         pos = st["open"][mint]
@@ -1390,7 +1440,9 @@ class Sniper:
         now = time.time() if now is None else now
         st = self.st
         d = self.status_dict()
-        mode = ("💵 реальные сделки для источников, сдавших экзамен" if st["real"] else "🧪 только демо")
+        mode = ("💵 реальные сделки: сдавшие экзамен — по ${:g}, без экзамена — пробные до ${:g} при оценке {}+"
+                .format(float(st["real_usd"]), min(TRIAL_USD, float(st["real_usd"])), TRIAL_SCORE)
+                if st["real"] else "🧪 только демо")
         lines = [f"🎯 <b>Снайпер мемкоинов</b> — {'🟢 работает' if st['on'] else '⚪️ выключен'}, {mode}",
                  f"Демо-счёт: <b>${d['equity']:.2f}</b> (старт ${DEMO_START:g}) · проверено токенов {st['checked']} · "
                  f"порог оценки {st['min_score']}/100"]
@@ -1496,9 +1548,10 @@ def check_keyboard(b: ArbitrageBot, mint: str | None, r: dict | None) -> InlineK
 
 
 REAL_CONFIRM = ("💵 <b>Реальные сделки снайпера</b>\nБот будет сам покупать мемкоины с кошелька бота (/meme) — "
-                "<b>только</b> из источников, сдавших экзамен на демо (≥ 8 сделок, в среднем ≥ +5%, в плюс ≥ 40%). "
-                "Сделка ${usd:g}, не больше 2 позиций, дневной лимит убытка $3. Две сделки подряд в минус или /stop — "
-                "назад в демо.\n⚠️ Мемкоины могут упасть до нуля за минуты. Ставь только то, что готов потерять.")
+                "из источников, сдавших экзамен на демо (≥ 8 сделок, в среднем ≥ +5%, в плюс ≥ 40%) — сделка ${usd:g}. "
+                "Пока экзамен не сдан — только <b>пробные</b> сделки по $1 и только для самых сильных сигналов "
+                "(оценка 85+ и ИИ-судья «брать»), не больше 3 в день и одной одновременно. Всего не больше 2 позиций, "
+                "дневной лимит убытка $3. Две сделки подряд в минус или /stop — назад в демо.\n⚠️ Мемкоины могут упасть до нуля за минуты. Ставь только то, что готов потерять.")
 
 
 async def sniper_tick(b: ArbitrageBot) -> None:

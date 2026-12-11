@@ -272,7 +272,7 @@ class Savings:
                 return None
             reserve = float(st["keep"] or 0)
             if float(prod.get("redeem_min") or 0) > 0:  # Bybit возвращает не сразу — сделку держим наготове
-                reserve = max(reserve, float(self.b.settings.max_trade_usd))
+                reserve = max(reserve, float(self.b.trader.trade_cap()))  # размер сделки с учётом щита и ступени
             idle = free - reserve
             amount = floor_to(idle, prod["prec"])
             if prod.get("max"):

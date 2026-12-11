@@ -100,6 +100,6 @@ services:
         value: "6"
       # Лимиты торговли (можно менять в боте: /set max_trade 20)
       - key: MAX_TRADE_USD
-        value: "10"
+        value: "35"
       - key: DAILY_LOSS_USD
         value: "2"

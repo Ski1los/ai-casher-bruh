@@ -50,6 +50,7 @@ class FakeScanner:
 
 def make_trader(balances=None, env=KEYS, **settings_kw):
     ex = tri_exchange(balances)
+    settings_kw.setdefault("max_trade_usd", 10)  # v63: по умолчанию $35, тесты считают от $10
     settings = Settings(exchanges=[], tri_min_profit_percent=0.1, **settings_kw)
     return Trader(FakeScanner({"a": ex}), settings, env=env), ex
 
