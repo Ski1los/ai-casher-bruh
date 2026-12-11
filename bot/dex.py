@@ -261,12 +261,65 @@ def parse_rug(data: dict) -> dict:
     return {"score": score, "label": label, "risks": risks, "lp_locked": lp}
 
 
+# Бесплатные лимиты: DexScreener — 300 запросов/мин (бусты и профили — 60/мин), GeckoTerminal — ~30/мин.
+# Раньше копитрейдинг, пульс, снайпер и мемкоины стучались одновременно пачками → «429: слишком много запросов».
+# Теперь запросы идут ровной очередью с паузой между ними, а после 429 все модули вместе ждут.
+PACE_SEC = {"dex": 0.3, "dex_slow": 1.1, "gt": 2.2, "rug": 0.4}
+BACKOFF_START, BACKOFF_MAX = 20.0, 300.0
+WAIT_MAX = 25.0  # дольше этого запрос не ждёт своей очереди/конца бана — сразу честная ошибка
+
+
+def pace_group(url: str) -> str:
+    """Группа лимита по адресу ("" — свой/тестовый сервер, темп не держим)."""
+    host = url.split("/")[2] if url.count("/") >= 2 else ""
+    if host == "api.geckoterminal.com":
+        return "gt"
+    if host == "api.rugcheck.xyz":
+        return "rug"
+    if host != "api.dexscreener.com":
+        return ""
+    if "/token-boosts/" in url or "/token-profiles/" in url:
+        return "dex_slow"
+    return "dex"
+
+
 class DexClient:
     def __init__(self, dex_base: str = DEX_API, rug_base: str = RUG_API) -> None:
         self.dex_base = dex_base.rstrip("/")
         self.rug_base = rug_base.rstrip("/")
         self._session: aiohttp.ClientSession | None = None
         self._cache: dict[str, tuple[float, object]] = {}
+        self._locks: dict[str, asyncio.Lock] = {}  # "группа:цикл" → замок очереди
+        self._next: dict[str, float] = {}       # группа → не раньше этого времени (monotonic)
+        self._banned: dict[str, float] = {}     # группа → после 429 молчим до этого времени (monotonic)
+        self._backoff: dict[str, float] = {}
+        self.throttled = 0                      # сколько раз сервис сказал «подождите» (для /doctor и тестов)
+
+    async def _turn(self, group: str) -> None:
+        """Дождаться своей очереди: ровный темп и общий бан после 429 (на все модули сразу)."""
+        if not group:
+            return
+        key = f"{group}:{id(asyncio.get_running_loop())}"  # замок привязан к циклу событий (тесты, перезапуски)
+        if key not in self._locks:  # новый цикл — старые замки этой группы больше не нужны
+            self._locks = {k: v for k, v in self._locks.items() if not k.startswith(group + ":")}
+            self._locks[key] = asyncio.Lock()
+        lock = self._locks[key]
+        async with lock:
+            now = time.monotonic()
+            start = max(self._next.get(group, 0.0), self._banned.get(group, 0.0))
+            if start - now > WAIT_MAX:
+                raise DexError("сервис просит подождать (слишком много запросов), попробуй через минуту")
+            if start > now:
+                await asyncio.sleep(start - now)
+            self._next[group] = time.monotonic() + PACE_SEC.get(group, 0.3)
+
+    def _ban(self, group: str) -> None:
+        self.throttled += 1
+        if not group:
+            return
+        b = min(BACKOFF_MAX, self._backoff.get(group, BACKOFF_START / 2) * 2)
+        self._backoff[group] = b
+        self._banned[group] = time.monotonic() + b
 
     async def close(self) -> None:
         if self._session is not None:
@@ -285,10 +338,15 @@ class DexClient:
             return cached[1]
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(headers={"User-Agent": "ai-casher-bot/1.0"})
+        group = pace_group(url)
+        await self._turn(group)
         try:
             async with self._session.get(url, timeout=TIMEOUT) as r:
                 if r.status == 429:
+                    self._ban(group)
                     raise DexError("сервис просит подождать (слишком много запросов), попробуй через минуту")
+                if r.status < 400:
+                    self._backoff.pop(group, None)  # снова отвечает — следующий бан начнётся с короткого
                 if r.status == 404:
                     data = None
                 elif r.status >= 400:

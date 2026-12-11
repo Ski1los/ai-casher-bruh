@@ -661,6 +661,14 @@ class Sniper:
             return f"{p[1]} — новые покупки на паузе"
         return None
 
+    def _market_hint(self, now: float) -> str:
+        """🧠 Одна строка о рынке в целом для ИИ-судьи (пусто — данных нет)."""
+        brain = getattr(self.b, "brain", None)
+        try:
+            return brain.short(now) if brain is not None else ""
+        except Exception:
+            return ""
+
     def _skip(self, symbol: str, why: str, now: float, src: str = "", key: str = "") -> None:
         st = self.st
         st["skips"] = (st["skips"] + [{"at": now, "symbol": symbol[:16], "why": why[:160], "src": src}])[-SKIPS_KEEP:]
@@ -791,8 +799,8 @@ class Sniper:
             return fail(self._block_why(a0), a0["blocks"][0], a=a0)
         v = None
         if news or a0["score"] >= st["min_score"] - NEAR:  # заведомо слабый токен ИИ не показываем — бережём лимит
-            v = await self.judge.judge(mint, sym, f, a0, rt, st["min_score"], news,
-                                       self.hist.ai_hint(kind) if news else "", now)
+            hint = "\n".join(x for x in ((self.hist.ai_hint(kind) if news else ""), self._market_hint(now)) if x)
+            v = await self.judge.judge(mint, sym, f, a0, rt, st["min_score"], news, hint, now)
         res["ai"] = v
         if news:
             f["ai_related"] = v.get("related") if v else None
@@ -888,6 +896,11 @@ class Sniper:
             pairs = await self.b.copy._pairs(list(due))
         except Exception as e:
             self.last_error = f"повторная проверка: {e}"[:160]
+            # DexScreener не ответил (часто «слишком много запросов») — это не «пропала цена»: кандидат ждёт
+            # следующего шага, пока не вышло время перепроверки (раньше такие токены выкидывались зря)
+            due = {m: x for m, x in due.items() if now - x["at"] > CONFIRM_MAX_SEC}
+            if not due:
+                return []
             pairs = {}
         events = []
         for mint, x in due.items():

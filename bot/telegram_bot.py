@@ -29,7 +29,7 @@ from aiogram.types import (
     WebAppInfo,
 )
 
-from . import (autonomy, capital, copy_ui, council, demo_report, extras_ui, failover, feed, gitupdate, meme_ui, market_ui, mentors_ui, news, news_ui,
+from . import (autonomy, capital, copy_ui, council, demo_report, extras_ui, failover, feed, gitupdate, market_brain, meme_ui, market_ui, mentors_ui, news, news_ui,
                news_trade, notify, traffic, opps_ui, profit_ui, pulse_ui, savings, sniper, spread, trading_ui,
                transfers, updater, users_ui)
 from .copytrade import CopyTrader
@@ -166,7 +166,7 @@ HELP_TEXT = """\
 /earn — как заработать сейчас: акции Bybit (Launchpool, аирдропы), проценты, план на $5
 /lab — лаборатория: проверка стратегий вживую
 /copy — 🐋 копитрейдинг Solana · /meme — 💸 мемкоины · /sniper — 🎯 снайпер · /mc — 🔍 проверить мемкоин
-/mentors 🎓 трейдеры · /stream 🎥 эфиры · /scout 🔭 · /train 🏋️ · /pulse ⚡ GMGN/Axiom · /news
+/mentors 🎓 трейдеры · /stream 🎥 эфиры · /scout 🔭 · /train 🏋️ · /pulse ⚡ GMGN/Axiom · /news · /market 🧠
 
 <b>Сигналы</b>
 /scan — скан прямо сейчас
@@ -550,6 +550,7 @@ class ArbitrageBot:
         # 📰 Новости → рынок: ~30 источников, замер влияния на цену, обучение, щит и паузы (bot/news.py);
         # состояние — в copy.st["news"]
         self.news = news.News(self)
+        self.brain = market_brain.Brain(self)  # 🧠 общая картина рынка: режим, обвал → пауза покупок
         # 🤖 торговля по новостям: новость → токен → проверки → сделка; демо, потом реал (bot/news_trade.py)
         self.newstrade = news_trade.NewsTrader(self)
         # 🎯 снайпер мемкоинов: новость/сигнал → токен → проверки риска → сделка за секунды (bot/sniper.py);
@@ -839,6 +840,7 @@ class ArbitrageBot:
             "analysis": a.to_dict(),
             "period": period,
             "last_scan": last,
+            "market_brain": self.brain.context(),  # 🧠 режим рынка: тренд, деривативы, обвал
             "trading": self._trading_context(),
             "extras": self._extras_context(),
             "earning_opportunities_now": for_ai(self.opps_last),
@@ -1232,6 +1234,17 @@ class ArbitrageBot:
                 updater.UPDATE["triggered"][updater.UPDATE["latest"]] = time.time()
             await self._send(cb.message.chat.id, ("✅ " + msg + ". Через 3–5 минут бот перезапустится и напишет «🆕 Бот обновлён»."
                                                   if ok else "❌ " + html.escape(msg)))
+
+        @dp.message(Command("market", "rynok", "рынок"))
+        async def cmd_market(message: Message) -> None:
+            if not self._allowed(message):
+                return
+            if not self.brain.fresh() and self.brain.at == 0:
+                try:
+                    await self.brain.tick()
+                except Exception as e:
+                    log.info("Мозг рынка по запросу: %s", e)
+            await self._answer(message, self.brain.text(), None)
 
         @dp.message(Command("myid"))
         async def cmd_myid(message: Message) -> None:
@@ -2136,6 +2149,7 @@ class ArbitrageBot:
                     BotCommand(command="train", description="🏋️ Тренировка: сам торгую выученным на демо"),
                     BotCommand(command="scout", description="🔭 Разведчик: сам ищу прибыльных трейдеров"),
                     BotCommand(command="earn", description="💡 Как заработать сейчас: акции, проценты"),
+                    BotCommand(command="market", description="🧠 Мозг рынка: режим, обвал → пауза"),
                     BotCommand(command="news", description="📰 Новости: влияние на рынок, щит, обучение"),
                     BotCommand(command="newstrade", description="🤖 Торговля по новостям: демо → реал"),
                     BotCommand(command="sniper", description="🎯 Снайпер мемкоинов: новость → проверки → сделка"),
@@ -2179,6 +2193,7 @@ class ArbitrageBot:
             tasks.append(self._spawn("radar", lambda: market_ui.radar_loop(self)))
             tasks.append(self._spawn("opps", lambda: opps_ui.opps_loop(self)))
             tasks.append(self._spawn("news", lambda: news.news_loop(self)))
+            tasks.append(self._spawn("brain", lambda: market_brain.brain_loop(self)))
             tasks.append(self._spawn("newstrade", lambda: news_trade.newstrade_loop(self)))
             tasks.append(self._spawn("sniper", lambda: sniper.sniper_loop(self)))
             tasks.append(self._spawn("traffic", lambda: traffic.traffic_loop(self)))
@@ -2215,6 +2230,7 @@ class ArbitrageBot:
             await self.scanner.close()
             await self.opps.close()
             await self.news.close()
+            await self.brain.close()
             await self.newstrade.close()
             await self.ai.client.close()
             await self.phantom.close()

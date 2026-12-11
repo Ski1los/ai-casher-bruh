@@ -8,7 +8,7 @@ import pytest
 
 from bot import ai, livewatch
 from bot import mentors as mn
-from bot.ai import AIError, BusyModels, Endpoint, LLMClient, is_busy, short_api_error, tidy_error
+from bot.ai import AIError, BusyModels, Endpoint, LLMClient, PROVIDERS, is_busy, short_api_error, tidy_error
 from bot.livewatch import LiveError, LiveGemini
 from bot.mentors import GeminiVideo, MentorError, temporary_error
 
@@ -145,7 +145,7 @@ def test_chat_switches_model_and_explains_when_all_busy():
     answer = run(client.chat([{"role": "user", "content": "привет"}]))
     assert answer == "Ответ" and client.last_model == "gemini-2.5-flash"
     assert http.calls == ["gemini-3.5-flash", "gemini-3.5-flash", "gemini-2.5-flash"]
-    http.busy |= set(MODELS) | {"gemini-flash-latest"}
+    http.busy |= set(MODELS) | {"gemini-flash-latest"} | set(PROVIDERS["gemini"]["fallback"])  # v62: запасные 3.x
     client2 = LLMClient([Endpoint("gemini", "https://g/v1beta", "AQ.key")])
     client2._http = fake_http
     with pytest.raises(AIError) as e:

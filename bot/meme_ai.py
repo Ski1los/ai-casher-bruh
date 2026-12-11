@@ -28,8 +28,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-FAST_ORDER = ("groq", "cerebras", "cloudflare", "gigachat", "zai", "openrouter", "nvidia", "gemini", "ollama",
-              "deepseek", "yandex", "custom")
+FAST_ORDER = ("groq", "cerebras", "inception", "cloudflare", "gigachat", "zai", "openrouter", "kilo", "nvidia", "gemini",
+              "ollama", "deepseek", "yandex", "custom")
 TIMEOUT = 12.0
 CACHE_SEC = 600
 DAY_MAX = 300                 # своих запросов в день (у ИИ-помощника — свой лимит)
@@ -44,7 +44,10 @@ SHADOW_MAX = 20
 SYSTEM = ("Ты — строгий риск-аналитик мемкоинов Solana. Большинство мемкоинов падает до нуля, поэтому лучше пропустить "
           "хорошую сделку, чем купить плохую. Смотри на концентрацию холдеров, разработчика, бандлы, снайперов, "
           "ликвидность против капитализации, соотношение покупок и продаж, не опоздали ли (рост уже случился), "
-          "стоимость входа и выхода. Отвечай только одним JSON без пояснений.")
+          "стоимость входа и выхода. Учитывай рынок в целом: при слабом рынке мемкоины падают сильнее. "
+          "Прежде чем решить, продумай цепочку: 1) самый сильный довод ЗА; 2) самый сильный довод ПРОТИВ; "
+          "3) что должно случиться, чтобы сделка ушла в стоп, и насколько это вероятно; 4) только потом вердикт. "
+          "Отвечай только одним JSON без пояснений вне него.")
 
 
 def new_stats() -> dict:
@@ -77,7 +80,8 @@ def parse_verdict(raw: str) -> dict | None:
     conf = int(round(x * 100 if 0 < x < 1 else x))  # прислал 0.8 вместо 80
     rel = data.get("related")
     return {"verdict": v, "conf": max(0, min(100, conf)), "why": str(data.get("why") or "")[:120],
-            "risk": str(data.get("risk") or "")[:80], "related": rel if isinstance(rel, bool) else None}
+            "risk": str(data.get("risk") or "")[:80], "related": rel if isinstance(rel, bool) else None,
+            **{k: str(data[k])[:80] for k in ("pro", "con", "fail") if data.get(k)}}  # цепочка «за / против / как провалится»
 
 
 def facts(sym: str, f: dict, a: dict | None, rt: float | None, min_score: int) -> dict:
@@ -171,8 +175,9 @@ class MemeJudge:
         st["day"][1] += 1
         st["calls"] += 1
         data = facts(sym, f, a, rt, min_score)
-        ask = ('Ответ строго: {"verdict": "buy" или "skip", "conf": 0-100, "why": "до 90 символов по-русски", '
-               '"risk": "главный риск, до 60 символов"')
+        ask = ('Ответ строго: {"pro": "довод за, до 60 символов", "con": "довод против, до 60 символов", '
+               '"fail": "как сделка уйдёт в стоп, до 60 символов", "verdict": "buy" или "skip", "conf": 0-100, '
+               '"why": "до 90 символов по-русски", "risk": "главный риск, до 60 символов"')
         if news:
             ask += ', "related": true|false — новость именно об этом токене, а не о другом проекте или копии'
         ask += "}"
@@ -183,7 +188,7 @@ class MemeJudge:
         msg = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
         t0 = time.monotonic()
         try:
-            raw = await asyncio.wait_for(cl.chat(msg, max_tokens=220), TIMEOUT)
+            raw = await asyncio.wait_for(cl.chat(msg, max_tokens=360), TIMEOUT)
         except Exception as e:
             st["fails"] += 1
             log.info("ИИ-судья: %s", str(e)[:160])
