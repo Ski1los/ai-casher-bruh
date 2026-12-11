@@ -72,7 +72,7 @@ class Settings:
     # Свои комиссии бирж (доля: 0.001 = 0.1%), если у тебя скидка/VIP. Остальные берутся из ccxt.
     fee_overrides: dict[str, float] = field(default_factory=dict)
     # --- Реальная торговля (нужны API-ключи бирж) ---
-    max_trade_usd: float = 10.0  # максимум на одну покупку / один цикл
+    max_trade_usd: float = 35.0  # максимум на одну покупку / один цикл
     daily_loss_usd: float = 2.0  # если автоторговля за сутки потеряла столько, она встаёт на паузу
     daily_trades: float = 30  # максимум сделок бота за сутки
     auto_min_profit_percent: float = 0.3  # автоторговля берёт только циклы с такой прибылью по стакану
@@ -159,7 +159,7 @@ def load_settings() -> Settings:
         report_hour=int(_float("REPORT_HOUR", 9)),
         report_utc_offset=_float("REPORT_UTC_OFFSET", 3),
         fee_overrides=parse_fee_overrides(os.getenv("FEE_OVERRIDES", "")),
-        max_trade_usd=_float("MAX_TRADE_USD", 10),
+        max_trade_usd=_float("MAX_TRADE_USD", 35),
         daily_loss_usd=_float("DAILY_LOSS_USD", 2),
         daily_trades=_float("DAILY_TRADES", 30),
         auto_min_profit_percent=_float("AUTO_MIN_PROFIT_PERCENT", 0.3),

@@ -26,6 +26,7 @@ def live(b):
 def test_first_money_sets_floor_and_limits(bot_env):
     b, _ = bot_env
     cap = live(b)
+    b.settings.max_trade_usd = 10                # v63: по умолчанию $35
     assert cap.level(T0) == "wait" and cap.buy_block(T0) is None
     msgs = cap.update(100.0, T0)
     assert len(msgs) == 1 and "$100.00" in msgs[0][0] and "$85.00" in msgs[0][0]
@@ -81,6 +82,7 @@ def test_profit_lock_raises_floor(bot_env):
 def test_careful_then_stop_blocks_every_buy(bot_env):
     b, _ = bot_env
     cap = live(b)
+    b.settings.max_trade_usd = 10                # v63: по умолчанию $35
     cap.update(100.0, T0)
     cap.update(96.0, T0 + 2 * DAY)
     assert cap.level(T0 + 2 * DAY) == "ok"

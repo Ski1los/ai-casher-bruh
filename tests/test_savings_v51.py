@@ -147,9 +147,11 @@ def test_slow_redeem_product_keeps_one_trade_ready(bot_env):
         return data
 
     ex.publicGetV5EarnProduct = slow
+    b.settings.max_trade_usd = 10
     sv.st["on"] = True
     run(sv.step(force=True))
-    assert ex.balance["USDT"] == b.settings.max_trade_usd and ex.earn == 30.0 - b.settings.max_trade_usd
+    keep = b.trader.trade_cap()  # v63: держим наготове размер сделки с учётом щита (а не голый /set max_trade)
+    assert ex.balance["USDT"] == keep and ex.earn == 30.0 - keep
 
 
 def test_spendable_and_portfolio_count_parked_money(bot_env):
