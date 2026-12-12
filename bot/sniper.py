@@ -61,6 +61,9 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from . import sniper_exits as sx
+from .holders import CLUSTER_WATCH
+from .holders import blocks as hold_blocks
+from .holders import minus as hold_minus
 from .meme_ai import BONUS, BUY_CONF, NEAR, PENALTY, VETO_CONF, MemeJudge, new_stats
 from .sniper_history import History, classify
 
@@ -167,6 +170,12 @@ BLOCK_TEXT = {
     "snipers": "снайперы больше 30%",
     "rug": "высокий риск rug",
     "rugcheck": "опасные риски RugCheck",
+    "cluster": "связанные кошельки (одна «семья») держат ≥ 20% — продадут разом",
+    "insider_top": "инсайдеры разработчика в топ-20 держат ≥ 20%",
+    "dev_hold": "у кошелька создателя ≥ 10%",
+    "twins": "бандл: 4+ кошелька с одинаковым числом токенов",
+    "serial": "серийный дев: уже запустил 10+ токенов",
+    "top10x": "топ-10 холдеров (без пула) держат больше 50%",
     "learned": "признак из стоп-листа, выученного Пульсом (доказанно теряет)",
     "unrelated": "ИИ: новость не об этом токене",
     "ai_veto": "ИИ-судья уверенно против",
@@ -291,6 +300,16 @@ def chain_flags(info: dict | None) -> dict:
 
 # --- оценка риска -----------------------------------------------------------------------------------------------
 
+HOLD_KEYS = ("cluster", "cluster_n", "insider_top", "twins", "twins_pct", "serial", "top10x")
+
+
+def holder_view(f: dict) -> dict:
+    """Признаки разбора холдеров (RugCheck, v64) из f в виде, который понимает bot/holders.py."""
+    h = {k: f.get(k) for k in HOLD_KEYS}
+    h["dev"] = f.get("dev_rc")
+    return h
+
+
 def assess(f: dict, chain: dict | None = None, rt: float | None = None, src_avg: dict | None = None,
            min_score: int = MIN_SCORE, avoid: list | None = None) -> dict:
     """Жёсткие запреты + оценка 0–100. f — признаки (как в Пульсе), chain — chain_flags, rt — доля потерь на входе
@@ -329,6 +348,10 @@ def assess(f: dict, chain: dict | None = None, rt: float | None = None, src_avg:
             blocks.append(k)
     if (f.get("dev") or 0) > 0.15 and f.get("dev_sold") is not True:
         blocks.append("dev")
+    hold = holder_view(f)
+    for k, _ in hold_blocks(hold):  # 🕵️ v64: связанные кошельки, дев сам закупается, бандлы, серийный дев
+        if k not in blocks:
+            blocks.append(k)
     if (f.get("rugcheck") or 0) >= 60 or f.get("rug_danger"):
         blocks.append("rugcheck")
     if avoid:
@@ -379,6 +402,8 @@ def assess(f: dict, chain: dict | None = None, rt: float | None = None, src_avg:
     for k, label in (("bundler", "бандлы"), ("insider", "инсайдеры"), ("snipers", "снайперы")):
         if 0.1 <= (f.get(k) or 0) <= 0.3:
             add(-6, f"{label} {f[k]:.0%}")
+    for pts, why in hold_minus(hold):  # только минусы: разбор холдеров не добавляет баллов
+        add(pts, why)
     if f.get("rug") is not None:
         if f["rug"] < 0.1:
             add(6, "риск rug низкий")
@@ -763,6 +788,17 @@ class Sniper:
             f["rugcheck"] = rug.get("score")
             f["lp_locked"] = rug.get("lp_locked")
             f["rug_danger"] = [r["name"] for r in rug.get("risks", []) if r.get("level") == "danger"][:3]
+            h = rug.get("holders") or {}
+            for k in HOLD_KEYS:
+                if h.get(k) is not None:
+                    f[k] = h[k]
+            if h.get("dev") is not None:
+                f["dev_rc"] = h["dev"]  # отдельно от GMGN-шного dev: его пороги и баллы не трогаем
+            if h.get("owners") and not hold_blocks(h):  # 🔥 холдеры чистого токена → проверка кошельков на плюс
+                try:
+                    self.b.copy.note_holders(h["owners"], c.get("symbol") or "", now)
+                except Exception as e:  # слежка за кошельками — дополнение, снайпера не роняем
+                    log.info("Снайпер: холдеры в копитрейдинг: %s", e)
         return f, pair
 
     async def _chain(self, mint: str) -> dict:
@@ -1031,7 +1067,8 @@ class Sniper:
                             "entry": pair.price_usd, "last": pair.price_usd, "max": pair.price_usd,
                             "liq0": pair.liquidity_usd or 0, "rt": rt, "score": a["score"], "at": now, "half": False,
                             "realized": 0.0, "news": c.get("news", "")[:140], "sig": sig, "path": [],
-                            "ai": (ai or {}).get("verdict"), "dev0": f.get("dev"), "dev_at": now}
+                            "ai": (ai or {}).get("verdict"), "dev0": f.get("dev") if f.get("dev") is not None else f.get("dev_rc"),
+                            "cl0": f.get("cluster"), "dev_at": now}
         self._changed()
         mode = "💵 <b>Купил по-настоящему</b>" if live else "🧪 <b>Демо-покупка</b>"
         why = ", ".join(a["plus"][:4]) or "проверки пройдены"
@@ -1113,17 +1150,30 @@ class Sniper:
 
     async def _dev_check(self, pos: dict, now: float) -> str | None:
         """Разработчик продаёт свои токены — выходим, не дожидаясь падения (как авто-продажа у GMGN)."""
-        dev0 = pos.get("dev0")
-        if dev0 is None or dev0 < DEV_MIN or now - float(pos.get("dev_at") or 0) < DEV_EVERY:
+        dev0, cl0 = pos.get("dev0"), pos.get("cl0")
+        watch_dev = dev0 is not None and dev0 >= DEV_MIN
+        watch_cl = cl0 is not None and cl0 >= CLUSTER_WATCH  # 🕵️ v64: «семья» кошельков начала сбрасывать
+        if not (watch_dev or watch_cl) or now - float(pos.get("dev_at") or 0) < DEV_EVERY:
             return None
         pos["dev_at"] = now
-        try:
-            chk = await self.b.pulse.token_check(pos["mint"], now)
-        except Exception:
-            return None
-        dev = (chk or {}).get("dev")
-        if dev is not None and dev <= dev0 * DEV_SELL:
+        dev = None
+        if watch_dev:
+            try:
+                chk = await self.b.pulse.token_check(pos["mint"], now)
+            except Exception:
+                chk = None
+            dev = (chk or {}).get("dev")
+        h = {}
+        if watch_cl or (watch_dev and dev is None):  # без GMGN — доля кошелька создателя из RugCheck
+            rug = await self.b.dex.rug_safe(pos["mint"])
+            h = (rug or {}).get("holders") or {}
+            if dev is None:
+                dev = h.get("dev")
+        if watch_dev and dev is not None and dev <= dev0 * DEV_SELL:
             return f"разработчик продаёт: у него было {dev0:.0%}, стало {dev:.0%}"
+        cl = h.get("cluster")
+        if watch_cl and cl is not None and cl <= cl0 * DEV_SELL:
+            return f"связанные кошельки сбрасывают: держали {cl0:.0%}, стало {cl:.0%}"
         return None
 
     async def _close(self, pos: dict, price: float, why: str, half: bool, now: float) -> dict | None:

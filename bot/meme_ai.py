@@ -88,7 +88,7 @@ def facts(sym: str, f: dict, a: dict | None, rt: float | None, min_score: int) -
     """Короткая сводка цифр для ИИ: только то, что есть (None не шлём — меньше токенов)."""
     keys = ("liq", "mcap", "vol", "chg5m", "chg1h", "buys_h1", "sells_h1", "age_h", "holders", "top10", "dev", "dev_sold",
             "insider", "bundler", "snipers", "rug", "rugcheck", "lp_locked", "smart", "smart_buys", "kol", "kol_buys",
-            "calls", "socials", "src")
+            "calls", "socials", "src", "cluster", "insider_top", "dev_rc", "twins", "serial", "top10x")
     out = {"symbol": sym}
     for k in keys:
         v = f.get(k)

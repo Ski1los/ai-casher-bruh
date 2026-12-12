@@ -70,6 +70,15 @@ STAR_MIN_AVG = 2.0  # …и сжатое среднее не меньше +2% н
 DROP_SUM = -40.0  # сумма копий −40% и хуже (от 5 копий) — выгоняем
 DROP_STREAK = 4  # или 4 убытка подряд
 SLEEP_DAYS = 7  # кошелёк неделю не торгует — освобождаем место
+# 🔥 v64: кошельки с большим плюсом. «Горячий» = по своей истории ≥ 3 закрытых сделок, итог ≥ +30% к вложенному,
+# в плюс не меньше половины и медианная сделка ≥ +10%. Такой кошелёк берём в слежку даже вместо слабого
+HOT_ROI = 30.0
+HOT_MEDIAN = 10.0
+HOT_WIN = 0.5
+EVAL_PER_RUN = 5        # сколько кандидатов разбирать за один поиск (каждый — ~40 запросов к узлу Solana)
+ADD_PER_RUN = 3
+HOLDER_CANDS = 6        # сколько холдеров одного мемкоина брать в кандидаты
+RECHECK_SEC = 24 * 3600  # раз в сутки перепроверяем историю каждого авто-кошелька: вдруг он «сдулся»
 SIGNAL_DEDUPE_SEC = 6 * 3600
 MAX_SIGNALS_PER_HOUR = 6
 
@@ -191,18 +200,20 @@ def analyze_history(swaps: list[dict], now: float | None = None) -> dict:
             m["sell_sol"] += s["sol"]
             m["sell_amt"] += s["amount"]
             m["last_sell"] = s["ts"]
-    rets, holds = [], []
+    rets, holds, spent = [], [], 0.0
     for m in by_mint.values():
         if not m["sell_amt"] or not m["buy_sol"]:
             continue
         frac = min(1.0, m["sell_amt"] / m["buy_amt"])
         cost = m["buy_sol"] * frac
         pnl = m["sell_sol"] - cost
+        spent += cost
         out["pnl_sol"] += pnl
         rets.append(pnl / cost * 100)
         holds.append((m["last_sell"] - m["first"]) / 60)
     out["closed"] = len(rets)
     out["wins"] = sum(r > 0 for r in rets)
+    out["roi"] = round(out["pnl_sol"] / spent * 100, 1) if spent > 0 else None  # % прибыли к вложенному
     out["pnl_sol"] = round(out["pnl_sol"], 4)
     if rets:
         out["win_rate"] = round(out["wins"] / len(rets), 2)
@@ -217,7 +228,10 @@ def analyze_history(swaps: list[dict], now: float | None = None) -> dict:
         out["grade"] = "good"
     elif len(rets) >= 3:
         out["grade"] = "weak"
-    out["grade_text"] = grade_text(out["grade"])
+    out["hot"] = bool(out["grade"] == "good" and (out["roi"] or 0) >= HOT_ROI and (out["win_rate"] or 0) >= HOT_WIN
+                      and (out["median_ret"] or 0) >= HOT_MEDIAN)
+    out["grade_text"] = (f"🔥 большой плюс по своей истории: {out['roi']:+.0f}% к вложенному" if out["hot"]
+                         else grade_text(out["grade"]))
     return out
 
 
@@ -859,13 +873,17 @@ class CopyTrader:
         if len(cands) > 300:  # память: держим самых частых
             for a in sorted(cands, key=lambda a: (cands[a]["seen"], cands[a]["first"]))[:len(cands) - 300]:
                 del cands[a]
-        added = 0
+        report += await self._recheck(now)
+        added = tried = 0
         for addr in sorted(cands, key=lambda a: -cands[a]["seen"]):
-            if added >= 3 or len(self.active()) >= MAX_ACTIVE:
+            if added >= ADD_PER_RUN or tried >= EVAL_PER_RUN:
                 break
             if addr in self.st["wallets"] or addr in self.st["graveyard"]:
                 continue
             c = cands[addr]
+            if len(self.active()) >= MAX_ACTIVE and self._weakest() is None:
+                break  # мест нет и вытеснить некого — всех текущих проверяем копиями
+            tried += 1
             try:
                 hist = await self.analyze(addr, now)
             except Exception as e:
@@ -878,14 +896,80 @@ class CopyTrader:
                 self.st["graveyard"] = (self.st["graveyard"] + [addr])[-300:]
                 report.append(f"{short(addr)}: {grade_text(hist['grade'])} — не беру")
                 continue
-            label = c.get("gmgn") or ", ".join(c["tokens"][:2])
+            if len(self.active()) >= MAX_ACTIVE:
+                weak = self._weakest() if hist and hist.get("hot") else None
+                if weak is None:  # место освобождаем только ради 🔥 кошелька с большим плюсом
+                    cands[addr] = c
+                    continue
+                ww = self.st["wallets"].pop(weak)
+                self.st["graveyard"] = (self.st["graveyard"] + [weak])[-300:]
+                report.append(f"↩️ {ww['name']}: уступил место кошельку с большим плюсом")
+            label = c.get("gmgn") or (("холдер " if c.get("holder") else "") + ", ".join(c["tokens"][:2]))
             w = self._new_wallet(f"{short(addr)} ({label})"[:40], "auto", now)
-            w["hist"] = hist
+            w["hist"], w["hist_at"] = hist, now
             self.st["wallets"][addr] = w
             added += 1
-            report.append(f"➕ {w['name']}: {grade_text(hist['grade'] if hist else 'unknown')}, взял в отслеживание")
+            report.append(f"➕ {w['name']}: {hist['grade_text'] if hist else grade_text('unknown')}, "
+                          "взял в отслеживание")
+            if hist and hist.get("hot"):
+                self._lesson(f"🔥 Новый кошелёк {w['name']}: по своей истории {hist['roi']:+.0f}% "
+                             f"за {hist['closed']} сделок. Слежу; сигналы — когда подтвердит копиями без денег.", now)
         self.changes += 1
         return report
+
+    def note_holders(self, owners: list[str] | None, symbol: str, now: float | None = None) -> int:
+        """🕵️ v64: холдеры мемкоина, который разобрал снайпер (без пула, дева и инсайдеров), — в кандидаты.
+        При следующем поиске бот прочитает их историю и возьмёт в слежку тех, кто в плюсе."""
+        now = time.time() if now is None else now
+        cands, n = self.st["candidates"], 0
+        sym = (symbol or "?")[:16]
+        for a in (owners or [])[:HOLDER_CANDS]:
+            if not valid_address(a) or a in self.st["wallets"] or a in self.st["graveyard"]:
+                continue
+            c = cands.setdefault(a, {"seen": 0, "tokens": [], "first": now})
+            c.setdefault("holder", True)
+            if sym not in c["tokens"]:
+                c["seen"] += 1
+                c["tokens"] = (c["tokens"] + [sym])[-5:]
+                n += 1
+        if len(cands) > 300:
+            for a in sorted(cands, key=lambda a: (cands[a]["seen"], cands[a]["first"]))[:len(cands) - 300]:
+                del cands[a]
+        if n:
+            self.changes += 1
+        return n
+
+    def _weakest(self) -> str | None:
+        """Кого можно вытеснить ради 🔥 кошелька: авто-кошелёк без ⭐, без открытых копий и сам не 🔥."""
+        busy = {p["wallet"] for p in self.st["open"].values()}
+        pool = [(a, w) for a, w in self.st["wallets"].items()
+                if w["source"] == "auto" and w["status"] == "watch" and a not in busy
+                and not (w.get("hist") or {}).get("hot")]
+        if not pool:
+            return None
+        return min(pool, key=lambda aw: (shrunk_avg(aw[1]), (aw[1].get("hist") or {}).get("roi") or 0))[0]
+
+    async def _recheck(self, now: float) -> list[str]:
+        """Раз в сутки — свежая история одного авто-кошелька: сдулся (в минусе / стал ботом) — убираем."""
+        due = [(a, w) for a, w in self.st["wallets"].items() if w["source"] == "auto" and w["status"] == "watch"
+               and now - float(w.get("hist_at") or w["added"]) >= RECHECK_SEC]
+        if not due:
+            return []
+        addr, w = min(due, key=lambda aw: float(aw[1].get("hist_at") or aw[1]["added"]))
+        w["hist_at"] = now
+        try:
+            hist = await self.analyze(addr, now)
+        except Exception as e:
+            return [f"{short(addr)}: перепроверка не удалась ({e})"]
+        if hist["swaps"]:
+            w["hist"] = hist
+        busy = any(p["wallet"] == addr for p in self.st["open"].values())
+        if hist["grade"] in ("bot", "weak") and len(w["rets"]) < STAR_MIN and not busy:
+            del self.st["wallets"][addr]
+            self.st["graveyard"] = (self.st["graveyard"] + [addr])[-300:]
+            self._lesson(f"🧹 Кошелёк {w['name']} при перепроверке: {hist['grade_text']} — убрал.", now)
+            return [f"🧹 {w['name']}: {hist['grade_text']} — убрал"]
+        return [f"🔁 {w['name']}: {hist['grade_text']}"]
 
     async def _gmgn_candidates(self, now: float) -> list[str]:
         """Кошельки, которые GMGN считает «умными деньгами» или KOL и которые купили за последний час."""
@@ -964,6 +1048,7 @@ class CopyTrader:
                          "sum": w["sum"], "avg": round(shrunk_avg(w), 2), "reason": w.get("reason", ""),
                          "grade": hist.get("grade", "unknown"), "grade_text": hist.get("grade_text") or grade_text("unknown"),
                          "hist_pnl_sol": hist.get("pnl_sol"), "hist_win": hist.get("win_rate"),
+                         "hist_roi": hist.get("roi"), "hot": bool(hist.get("hot")),
                          "per_day": hist.get("per_day"), "hold_min": hist.get("hold_min"),
                          "tokens": w.get("tokens", [])[:4], "last_trade": w.get("last_trade"),
                          "links": {"gmgn": f"https://gmgn.ai/sol/address/{addr}",
@@ -1034,7 +1119,9 @@ class CopyTrader:
                  f"По своей истории (последние {h.get('swaps', 0)} обменов): {h.get('grade_text', grade_text('unknown'))}"]
         if h.get("closed"):
             lines.append(f"  закрытых сделок {h['closed']}, в плюс {h['wins']} ({(h['win_rate'] or 0):.0%}), "
-                         f"итог {h['pnl_sol']:+.3f} SOL, держит ~{h['hold_min']:g} мин, {h['per_day']:g} обменов в день")
+                         f"итог {h['pnl_sol']:+.3f} SOL"
+                         + (f" ({h['roi']:+.0f}% к вложенному)" if h.get("roi") is not None else "")
+                         + f", держит ~{h['hold_min']:g} мин, {h['per_day']:g} обменов в день")
         if w["rets"]:
             lines.append(f"Копии без денег: {len(w['rets'])}, в плюс {sum(r > 0 for r in w['rets'])}, "
                          f"<b>{w['sum']:+.1f}%</b>, подряд в минус {w['streak']}")

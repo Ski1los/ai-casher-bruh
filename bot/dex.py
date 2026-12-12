@@ -28,6 +28,7 @@ DEX_API = "https://api.dexscreener.com"
 RUG_API = "https://api.rugcheck.xyz/v1"
 GT_API = "https://api.geckoterminal.com/api/v2"  # история свечей пула (бесплатно, без ключа, до ~6 месяцев назад)
 CACHE_SEC = 30
+RUG_CACHE_MAX = 150  # выжимки RugCheck маленькие (~1 КБ), полный отчёт не храним
 CACHE_MAX = 120  # v54: ответы целиком (поиск — до 30 пар) — держим немного и выкидываем просроченные
 TIMEOUT = aiohttp.ClientTimeout(total=15)
 SOL_ADDRESS_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
@@ -258,7 +259,19 @@ def parse_rug(data: dict) -> dict:
               "description": str(r.get("description") or "")[:160], "value": str(r.get("value") or "")[:40]}
              for r in (data.get("risks") or []) if isinstance(r, dict)]
     lp = _f(data.get("lpLockedPct"))
-    return {"score": score, "label": label, "risks": risks, "lp_locked": lp}
+    if lp is None:  # полный отчёт: блокировка по каждому пулу — берём средневзвешенную по ликвидности
+        tot = wsum = 0.0
+        for m in data.get("markets") or []:
+            lpd = (m or {}).get("lp") if isinstance(m, dict) else None
+            if isinstance(lpd, dict) and _f(lpd.get("lpLockedPct")) is not None:
+                w = (_f(lpd.get("baseUSD")) or 0) + (_f(lpd.get("quoteUSD")) or 0)
+                tot, wsum = tot + w * _f(lpd.get("lpLockedPct")), wsum + w
+        lp = round(tot / wsum, 1) if wsum > 0 else None
+    from .holders import analyze, blocks
+    h = analyze(data) if "topHolders" in data or "insiderNetworks" in data else None
+    for _, text in blocks(h):  # 🕵️ v64: опасные холдеры — такой же «danger», как у самого RugCheck
+        risks.append({"name": "🕵️ " + text, "level": "danger", "description": text, "value": ""})
+    return {"score": score, "label": label, "risks": risks, "lp_locked": lp, "holders": h}
 
 
 # Бесплатные лимиты: DexScreener — 300 запросов/мин (бусты и профили — 60/мин), GeckoTerminal — ~30/мин.
@@ -289,6 +302,7 @@ class DexClient:
         self.rug_base = rug_base.rstrip("/")
         self._session: aiohttp.ClientSession | None = None
         self._cache: dict[str, tuple[float, object]] = {}
+        self._rug: dict[str, tuple[float, dict | None]] = {}  # mint → (до какого времени, выжимка RugCheck)
         self._locks: dict[str, asyncio.Lock] = {}  # "группа:цикл" → замок очереди
         self._next: dict[str, float] = {}       # группа → не раньше этого времени (monotonic)
         self._banned: dict[str, float] = {}     # группа → после 429 молчим до этого времени (monotonic)
@@ -355,6 +369,8 @@ class DexClient:
                     data = await r.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             raise DexError(f"нет связи: {type(e).__name__}") from None
+        if ttl <= 0:
+            return data
         self._cache[url] = (now + ttl, data)  # храним срок годности: просроченное выкидываем, а не копим
         if len(self._cache) > CACHE_MAX // 2:
             for k in [k for k, v in self._cache.items() if v[0] <= now]:
@@ -431,8 +447,20 @@ class DexClient:
     async def rugcheck(self, mint: str) -> dict | None:
         if not SOL_ADDRESS_RE.match(mint or ""):
             return None
-        data = await self._get(f"{self.rug_base}/tokens/{mint}/report/summary", ttl=600)
-        return parse_rug(data) if isinstance(data, dict) else None
+        hit = self._rug.get(mint)
+        if hit and time.time() < hit[0]:
+            return hit[1]
+        # 🕵️ v64: полный отчёт (холдеры, связанные кошельки, создатель). Он большой — целиком не храним (ttl=0),
+        # в кэше только короткая выжимка. Нет полного — краткая сводка, как раньше
+        data = await self._get(f"{self.rug_base}/tokens/{mint}/report", ttl=0)
+        if not isinstance(data, dict) or (data.get("score") is None and data.get("score_normalised") is None):
+            data = await self._get(f"{self.rug_base}/tokens/{mint}/report/summary", ttl=0)
+        out = parse_rug(data) if isinstance(data, dict) else None
+        self._rug[mint] = (time.time() + 600, out)
+        if len(self._rug) > RUG_CACHE_MAX:
+            for k in sorted(self._rug, key=lambda k: self._rug[k][0])[:len(self._rug) - RUG_CACHE_MAX]:
+                del self._rug[k]
+        return out
 
     async def rug_safe(self, mint: str) -> dict | None:
         try:

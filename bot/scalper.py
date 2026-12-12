@@ -1,4 +1,4 @@
-"""Режим $5 (автопилот): одна сделка за раз на каждой бирже. Работает с суммой от минимального ордера биржи (≈$5).
+"""Режим $5 (автопилот): до 3 сделок разными монетами на каждой бирже (v64). Работает с суммой от минимального ордера биржи (≈$5).
 
 Зачем отдельный режим. Треугольник — это три ордера подряд, и Bybit требует от $5 на КАЖДЫЙ:
 с $5 на счёте после первого шага (минус комиссия) третий ордер уже меньше минимума. Здесь ордеров
@@ -95,6 +95,11 @@ COIN_COOLDOWN_SEC = 24 * 3600  # после стоп-лосса по монет�
 LOSS_STREAK = 2  # столько убыточных сделок подряд на бирже…
 STREAK_PAUSE_SEC = 12 * 3600  # …и новые покупки на этой бирже на паузе на 12 часов
 EVENTS_KEEP = 8
+# v64 🎰 Слоты: раньше на бирже была одна сделка за раз — пока монета ждала цели (иногда сутки), остальные деньги
+# лежали без дела. Теперь до 3 сделок РАЗНЫМИ монетами одновременно, каждая по тем же проверкам и сигналам.
+# Размер каждой — лимит щита (1/5 капитала на ступени 1), поэтому 3 сделки ≈ 60% денег, а не всё сразу.
+SLOTS_MAX = 3
+SLOT_UNDERWATER = -3.0  # открытая позиция на этой бирже ниже −3% — новые не добавляем (рынок против нас)
 
 
 # ---------------------------------------------------------------------------
@@ -348,6 +353,7 @@ class Scalper:
         self.ranked_at: dict[str, float] = {}
         self.reasons: dict[str, str] = {}  # биржа -> что режим делал на последнем шаге и почему
         self._cur: str | None = None  # биржа, с которой сейчас работает шаг
+        self._slot: str | None = None  # слот позиции на этой бирже: "bybit", "bybit#2", "bybit#3"
         self._paper_virtual: set[str] = set()  # биржи, где тест идёт на виртуальных $10 (реальных меньше или нет ключа)
         self._market: dict[str, tuple[float, float | None]] = {}  # биржа -> (когда, изменение BTC за час)
         self._sig: dict[tuple[str, str], tuple[int, list]] = {}  # (биржа, пара) -> (номер 5-минутки, свечи)
@@ -371,15 +377,42 @@ class Scalper:
 
     @property
     def pos(self) -> dict | None:
-        """Позиция на текущей бирже шага."""
-        return self.positions.get(self._cur or "")
+        """Позиция в текущем слоте шага (без слота — первая позиция биржи)."""
+        return self.positions.get(self._slot or self._cur or "")
 
     @pos.setter
     def pos(self, value: dict | None) -> None:
         if value is None:
-            self.positions.pop(self._cur or "", None)
+            self.positions.pop(self._slot or self._cur or "", None)
         else:
-            self.positions[value["exchange"]] = value
+            self.positions[value.get("slot") or self._slot or value["exchange"]] = value
+
+    def slot_keys(self, name: str) -> list[str]:
+        return [name] + [f"{name}#{i}" for i in range(2, SLOTS_MAX + 1)]
+
+    def ex_positions(self, name: str) -> list[tuple[str, dict]]:
+        """Все открытые позиции биржи: [(слот, позиция)]."""
+        return [(k, p) for k, p in self.positions.items() if p and p.get("exchange", k.split("#")[0]) == name]
+
+    def more_slots_why(self, name: str) -> str | None:
+        """Почему нельзя открыть ещё одну сделку на бирже, где уже есть позиции (None — можно)."""
+        open_now = self.ex_positions(name)
+        if not open_now:
+            return None
+        if len(open_now) >= SLOTS_MAX:
+            return f"заняты все {SLOTS_MAX} слота"
+        if any(p.get("reconcile_required") for _, p in open_now):
+            return "позиция требует сверки — новых сделок нет"
+        cap = getattr(self.trader, "capital", None)
+        if cap is not None and self.trader.state.live and cap.level() in ("careful", "stop", "pause"):
+            return "🛡 щит осторожничает — по одной сделке"
+        if int(self.st["streak"].get(name) or 0) > 0:
+            return "после убыточной сделки — по одной сделке, пока не будет плюса"
+        low = [p for _, p in open_now if float(p.get("chg") or 0) <= SLOT_UNDERWATER]
+        if low:
+            return (f"{low[0]['symbol'].split('/')[0]} {float(low[0]['chg']):+.1f}% — новые не добавляю, "
+                    "пока рынок против нас")
+        return None
 
     # --- состояние ----------------------------------------------------------
 
@@ -555,7 +588,10 @@ class Scalper:
             return []
         names = self.exchanges()
         # позиции на биржах, ключ которых сейчас не работает, тоже не теряем из виду
-        names += [n for n in self.positions if n not in names and n in self.trader.scanner.exchanges]
+        for p in self.positions.values():
+            n = (p or {}).get("exchange")
+            if n and n not in names and n in self.trader.scanner.exchanges:
+                names.append(n)
         self.reasons = {n: r for n, r in self.reasons.items() if n in names}
         if not names:
             self._cur = None
@@ -587,8 +623,8 @@ class Scalper:
                 log.info("Лаборатория (обучение) %s: %s", name, e)
 
     async def _step_one(self, name: str, now: float) -> list[str]:
-        self._cur = name
-        if not self.pos:
+        self._cur, self._slot = name, None
+        if len(self.ex_positions(name)) < SLOTS_MAX:
             try:  # проверка на истории — до блокировки: она долгая, а ручные ордера ждать не должны
                 await self.rank(name)
             except Exception as e:
@@ -597,24 +633,48 @@ class Scalper:
             await self.lab_step(name)
         except Exception as e:
             log.info("Лаборатория %s: %s", name, e)
+        out: list[str] = []
         async with self.trader._lock:
             self._cur = name
+            held: list[str] = []
             try:
-                if self.pos:
-                    return await self._manage(now)
-                if self.duplicate_fn():
-                    self.last_reason = ("работают две копии бота: новые покупки на паузе, "
-                                        "удали лишний сервис в Render (/doctor)")
-                    return []
-                return await self._look_for_entry(name, now)
-            except TradeError as e:
-                self.last_reason = str(e)
-                if self.pos and self.pos.get("reconcile_required"):
-                    return [f"⛔ Автопилот остановлен: {html.escape(str(e))}"]
-            except Exception as e:
-                log.exception("Ошибка режима $5 (%s)", name)
-                self.last_reason = human_error(e)
-        return []
+                for key, _p in self.ex_positions(name):
+                    self._slot = key
+                    try:
+                        out += await self._manage(now)
+                    except TradeError as e:
+                        self.last_reason = str(e)
+                        if self.pos and self.pos.get("reconcile_required"):
+                            return out + [f"⛔ Автопилот остановлен: {html.escape(str(e))}"]
+                    except Exception as e:
+                        log.exception("Ошибка режима $5 (%s)", name)
+                        self.last_reason = human_error(e)
+                    if self.pos:
+                        held.append(self.reasons.get(name) or "")
+                self._slot = None
+                if not self.on:
+                    return out
+                why_not = self.more_slots_why(name)
+                if why_not is None:
+                    self._slot = next(k for k in self.slot_keys(name) if not self.positions.get(k))
+                    try:
+                        if self.duplicate_fn():
+                            self.last_reason = ("работают две копии бота: новые покупки на паузе, "
+                                                "удали лишний сервис в Render (/doctor)")
+                        else:
+                            out += await self._look_for_entry(name, now, extra=bool(held))
+                    except TradeError as e:
+                        self.last_reason = str(e)
+                    except Exception as e:
+                        log.exception("Ошибка режима $5 (%s)", name)
+                        self.last_reason = human_error(e)
+                if held:  # что сейчас с каждой позицией + что с новым слотом
+                    entry = self.reasons.get(name) or "" if why_not is None else why_not
+                    held = [h for h in held if h]
+                    self.reasons[name] = "; ".join(held + ([f"ещё сделка: {entry}"] if entry and entry not in held else []))
+            finally:
+                self._slot = None
+        return out
 
     async def _free_usd(self, name: str) -> float:
         paper = self.st["paper"]
@@ -623,7 +683,7 @@ class Scalper:
         # тест: начинаем с реального свободного баланса (от $5 — как будет в реальном режиме), иначе (и без ключа) —
         # с виртуальных $10. Пока тест на виртуальных и сделок ещё не было, сверяемся с биржей снова: деньги могли
         # прийти позже. Ошибку чтения баланса не запоминаем
-        fresh = paper.get(name) is None or (name in self._paper_virtual and not self.positions.get(name)
+        fresh = paper.get(name) is None or (name in self._paper_virtual and not self.ex_positions(name)
                                             and float(paper[name]) == PAPER_START_USD)
         if fresh:
             real = None
@@ -640,11 +700,15 @@ class Scalper:
                 self._paper_virtual.add(name)
         return float(paper[name])
 
-    async def _look_for_entry(self, name: str, now: float) -> list[str]:
+    async def _look_for_entry(self, name: str, now: float, extra: bool = False) -> list[str]:
+        """extra=True — на бирже уже есть позиции, ищем сделку для свободного слота (другой монетой)."""
         t = self.trader
         quote = t.settings.quote
         free = await self._free_usd(name)
-        if self.st["use_coins"] and free < self._min_cost(name, f"BTC/{quote}"):
+        if extra and free < self._min_cost(name, f"BTC/{quote}"):
+            self.last_reason = f"на ещё одну сделку не хватает: свободно {free:.2f} {quote}"
+            return []
+        if not extra and self.st["use_coins"] and free < self._min_cost(name, f"BTC/{quote}"):
             converted = await self._convert_idle(name)
             if converted:  # деньги пришли: покупать будем на следующем шаге, по свежему балансу
                 return converted
@@ -666,6 +730,8 @@ class Scalper:
             return []
         ranking = await self.rank(name)
         good, held_back = self.candidates(name, now)
+        busy = {p["symbol"] for _, p in self.ex_positions(name)}
+        good = [g for g in good if g[0]["symbol"] not in busy]  # одна монета — один слот
         if not good:
             if held_back:
                 self.last_reason = "жду: монеты, прошедшие проверку, сейчас под защитой (" + "; ".join(held_back[:3]) + ")"
@@ -674,6 +740,9 @@ class Scalper:
                                     else "биржа не отдала свечи, попробую позже")
             return []
         min_need = min(self._min_cost(name, r["symbol"]) for r, _, _ in good)
+        if extra and free < min_need:
+            self.last_reason = f"на ещё одну сделку не хватает: свободно {free:.2f} {quote}"
+            return []
         if free < min_need and not t.state.live:
             self.last_reason = (f"🧪 тестовый баланс ${free:.2f} меньше минимального ордера биржи ${min_need:.2f} — "
                                 "тест ушёл в минус. Начать тест заново: <code>/scalp reset</code>")
@@ -763,7 +832,8 @@ class Scalper:
         entry = spent / got * (1 - fee)  # цена до комиссии: комиссию считаем в target_price
         pos = {"exchange": name, "symbol": symbol, "amount": got, "cost": spent, "entry": entry,
                "tp": target_price(entry, p.tp, fee), "tp_pct": p.tp, "fee": fee, "opened_at": now,
-               "order_id": None, "live": live, "breakeven": False, "strategy": p.strategy}
+               "order_id": None, "live": live, "breakeven": False, "strategy": p.strategy,
+               "slot": self._slot or name}
         self.pos = pos
         t._record(TradeRecord(now, name, "buy", symbol, live, spent, t.settings.quote, got, coin, spent,
                               source="scalp", order_id=oid,
@@ -1247,6 +1317,8 @@ class Scalper:
                 return [f"⏳ Режим $5: {html.escape(coin)} держу больше суток. Переставил продажу в безубыток "
                         f"({be:.6g}), чтобы освободить деньги."]
         value = pos["amount"] * bid
+        if bid:
+            pos["chg"] = round((bid / pos["entry"] - 1) * 100, 2)
         if bid and bid <= pos["entry"] * (1 - STOP_PCT):
             if value >= self._min_cost(name, symbol, bid) * 1.02:
                 return await self._stop(bid, now)
@@ -1254,6 +1326,7 @@ class Scalper:
                                 f"${value:.2f} меньше минимального ордера биржи. Жду возврата цены")
             return []
         change = (bid / pos["entry"] - 1) * 100 if bid else 0
+        pos["chg"] = round(change, 2)  # для решения «можно ли ещё одну сделку»
         self.last_reason = f"держу {coin}: сейчас {change:+.2f}%, продажа стоит по {pos['tp']:.6g}"
         return []
 
@@ -1287,7 +1360,7 @@ class Scalper:
         t._record(TradeRecord(now, pos["exchange"], "sell", pos["symbol"], pos["live"], pos["amount"], coin, got,
                               t.settings.quote, got, pnl_usd=pnl, source="scalp",
                               note=f"режим $5: {why}" + ("" if pos["live"] else " (тест)")))
-        self.positions.pop(pos["exchange"], None)
+        self.positions.pop(pos.get("slot") or pos["exchange"], None)
         shield_note = self._after_close(pos["exchange"], coin, pnl, why, now)
         hours = (now - pos["opened_at"]) / 3600
         icon = "✅" if pnl >= 0 else "🔻"
@@ -1301,16 +1374,17 @@ class Scalper:
 
     async def sell_now(self, name: str | None = None) -> str:
         """Кнопка «Продать сейчас»: снять цель и продать по рынку (если позиция больше минимума биржи)."""
-        names = [name] if name else list(self.positions)
-        if not names or not any(self.positions.get(n) for n in names):
+        keys = [k for k, p in self.positions.items() if p and (name is None or p.get("exchange", k) == name)]
+        if not keys:
             return "Позиций нет: продавать нечего."
         out = []
         async with self.trader._lock:
-            for n in names:
-                self._cur = n
-                pos = self.pos
+            for key in keys:
+                pos = self.positions.get(key)
                 if not pos:
                     continue
+                n = pos.get("exchange") or key.split("#")[0]
+                self._cur, self._slot = n, key
                 t = self.trader
                 title = self._name(n)
                 try:
@@ -1324,6 +1398,7 @@ class Scalper:
                     out.append(res[0].replace("стоп-лосс", "продажа вручную"))
                 except TradeError as e:
                     out.append(f"{html.escape(title)}: ❌ {html.escape(str(e))}")
+            self._slot = None
         return "\n\n".join(out)
 
     # --- тексты -------------------------------------------------------------
@@ -1341,14 +1416,15 @@ class Scalper:
         live = t.state.live
         lines = ["🎯 <b>Режим $5 (автопилот)</b>",
                  "Сам выбирает монету и стратегию (Откат, Отскок или Тренд — что прошло проверку на истории), "
-                 "покупает на все свободные USDT и сразу ставит продажу на +0,6…1,3% после комиссий. "
-                 "Торгует на каждой бирже с ключом своими деньгами одновременно."]
+                 f"покупает и сразу ставит продажу на +0,6…1,3% после комиссий. До {SLOTS_MAX} сделок разными монетами "
+                 "на каждой бирже одновременно (размер каждой — лимит щита /capital)."]
         state = ("🟢 включён" if st["on"] else "⚪️ выключен") + (", 🔴 реальные деньги" if live else ", 🧪 тест")
         lines.append(f"Состояние: <b>{state}</b>")
         lines.append("🪙 Монеты в дело: " + ("<b>вкл</b> — лежащие монеты бот продаёт в USDT и торгует ими"
                                              if st["use_coins"] else "выкл (монеты на счёте не трогаю)"))
-        names = self.exchanges() + [n for n in self.positions if n not in self.exchanges()]
-        for n in names:
+        names = self.exchanges()
+        names += [p["exchange"] for p in self.positions.values() if p and p.get("exchange") not in names]
+        for n in dict.fromkeys(names):
             lines.append(f"\n<b>{html.escape(self._name(n))}</b>")
             real = self._real_line(n)
             if real:
@@ -1357,8 +1433,8 @@ class Scalper:
                 lines.append(f"  тестовый баланс: ${float(st['paper'][n]):.2f}"
                              + (" (виртуальные: на бирже меньше $5 или нет рабочего ключа)"
                                 if n in self._paper_virtual else ""))
-            if self.positions.get(n):
-                lines.append("  позиция: " + self._pos_line(self.positions[n]))
+            for _k, p in self.ex_positions(n):
+                lines.append("  позиция: " + self._pos_line(p))
             if self.reasons.get(n):
                 lines.append(f"  сейчас: {html.escape(self.reasons[n])}")
         if self.reasons.get("_"):
