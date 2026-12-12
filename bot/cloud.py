@@ -30,7 +30,7 @@ BACKUP_FILENAME = "bot_state.json.gz"  # 📶 сжатый: JSON жмётся в
 OLD_BACKUP_FILENAMES = ("bot_state.json",)  # до v48.1 — без сжатия, читаем и его
 BACKUP_CAPTION = "💾 Резервная копия бота (демо-счёт и настройки). Не открепляй это сообщение."
 SELF_PING_SEC = 10 * 60
-BOT_VERSION = "64"  # растёт с каждым обновлением: по нему видно, что Render поставил новую версию
+BOT_VERSION = "65"  # растёт с каждым обновлением: по нему видно, что Render поставил новую версию
 
 
 def version_text() -> str:
@@ -198,6 +198,7 @@ class TelegramBackup:
         self._lock = asyncio.Lock()
         self._last_digest: bytes | None = None  # не загружаем тот же файл повторно
         self.caption_fn = None  # 🖥 v50: подпись с отметкой «какая копия работает» (bot/failover.py)
+        self.refresh_fn = None  # 🖥 v65: перед загрузкой — перечитать подпись (не стереть чужую заявку)
 
     def caption(self) -> str:
         try:
@@ -234,6 +235,11 @@ class TelegramBackup:
                 return  # ничего не изменилось — не тратим запрос к Telegram
             data = gzip.compress(data, 6, mtime=0)
             file = BufferedInputFile(data, filename=BACKUP_FILENAME)
+            if self.message_id and self.refresh_fn is not None:
+                try:
+                    await self.refresh_fn()
+                except Exception as e:  # не прочитали — сохраняем всё равно, отметку поправит следующий шаг
+                    log.info("Бэкап: подпись не перечитана: %s", e)
             if self.message_id:
                 try:
                     await self.bot.edit_message_media(
