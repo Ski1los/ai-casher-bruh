@@ -2155,7 +2155,7 @@ class ArbitrageBot:
                     BotCommand(command="sniper", description="🎯 Снайпер мемкоинов: новость → проверки → сделка"),
                     BotCommand(command="mc", description="🔍 Проверить мемкоин: адрес, ссылка или $ТИКЕР"),
                     BotCommand(command="traffic", description="📶 Трафик: сколько из бюджета потрачено"),
-                    BotCommand(command="host", description="🖥 Где работает бот и запасной хостинг"),
+                    BotCommand(command="host", description="🖥 Где работает бот, переключить хостинг"),
                     BotCommand(command="why", description="🔍 Автоторговля: почему нет сделок"),
                     BotCommand(command="dex", description="🦎 Мемкоин: поиск и проверка"),
                     BotCommand(command="hot", description="🔥 Тренды Solana (DexScreener)"),
@@ -2181,6 +2181,7 @@ class ArbitrageBot:
             tasks.append(asyncio.create_task(self._hello(hello)))
             if self.failover.on and self.backup is not None:
                 self.backup.caption_fn = self.failover.backup_caption
+                self.backup.refresh_fn = lambda: self.failover.refresh(self.bot)
                 tasks.append(self._spawn("failover", lambda: failover.failover_loop(self)))
                 if self.failover.moved:
                     tasks.append(asyncio.create_task(self.notify(self.failover.moved_text())))

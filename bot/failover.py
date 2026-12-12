@@ -72,6 +72,7 @@ HB_RE = re.compile(r"#hb (\S+) (\d+) (\d+)")
 CLAIM_RE = re.compile(r"#claim (\S+) (\d+) (\d+)")
 SB_RE = re.compile(r"#sb (\S+) (\d+) (\d+)")
 REST_RE = re.compile(r"#rest (\S+) (\d{4}-\d{2})")
+PIN_RE = re.compile(r"#pin (\S+) (\d{4}-\d{2})")  # 📌 v65: владелец закрепил копию командой /host (до конца месяца)
 
 
 def month_of(ts: float) -> str:
@@ -117,9 +118,24 @@ class Lease:
     sb_prio: int = 0
     sb_ts: float = 0.0
     rest: dict = field(default_factory=dict)  # 🔋 {копия: месяц} — отдыхает до конца месяца (кончился трафик)
+    pin: str = ""            # 📌 владелец сам выбрал копию (/host имя)
+    pin_month: str = ""
 
     def resting(self, host: str, now: float) -> bool:
         return self.rest.get(host) == month_of(now)
+
+    def pinned(self, now: float) -> str:
+        """Копия, закреплённая владельцем в этом месяце ('' — автоматический режим)."""
+        return self.pin if self.pin and self.pin_month == month_of(now) else ""
+
+    def seen(self, now: float) -> dict[str, float]:
+        """Какие ждущие копии недавно отмечались: {имя: когда}. По заявке (#claim) и «я на месте» (#sb)."""
+        out: dict[str, float] = {}
+        if self.claim and self.claim != FREE and now - self.claim_ts < SB_FRESH_SEC:
+            out[self.claim] = self.claim_ts
+        if self.sb and now - self.sb_ts < SB_FRESH_SEC:
+            out[self.sb] = max(self.sb_ts, out.get(self.sb, 0.0))
+        return out
 
     def standby(self, now: float) -> str:
         """Свежая запасная копия, которой можно передать работу ('' — нет)."""
@@ -150,6 +166,9 @@ def parse(caption: str | None, msg_ts: float = 0.0) -> Lease | None:
     if s:
         lease.sb, lease.sb_prio, lease.sb_ts = s.group(1), int(s.group(2)), float(s.group(3))
     lease.rest = {h: m for h, m in REST_RE.findall(caption or "")}
+    p = PIN_RE.search(caption or "")
+    if p:
+        lease.pin, lease.pin_month = p.group(1), p.group(2)
     return lease
 
 
@@ -166,7 +185,10 @@ def decide_waiter(lease: Lease | None, me: str, prio: int, now: float) -> str:
         return "take" if mine else "wait"
     if now - lease.ts > STALE_SEC:
         return "take"
-    if prio < lease.prio and not lease.resting(me, now):  # 🔋 отдыхаем до конца месяца — место не просим
+    pin = lease.pinned(now)
+    if pin and pin != me:
+        return "wait"  # 📌 владелец сам выбрал другую копию — место не просим, даже если мы главнее
+    if (prio < lease.prio or pin == me) and not lease.resting(me, now):  # 🔋 отдыхаем до конца месяца — не просим
         return "claim"
     return "wait"
 
@@ -177,8 +199,10 @@ def decide_leader(lease: Lease | None, me: str, prio: int, last_write: float, no
         return "keep"
     if lease.holder not in (me, FREE) and lease.ts > last_write + 1:
         return "taken"
-    if lease.claim and lease.claim != me and lease.claim_prio < prio and now - lease.claim_ts < STALE_SEC:
-        return "yield"
+    if lease.claim and lease.claim != me and now - lease.claim_ts < STALE_SEC:
+        pin = lease.pinned(now)
+        if pin == lease.claim or (lease.claim_prio < prio and pin != me):
+            return "yield"
     return "keep"
 
 
@@ -216,11 +240,13 @@ class Failover:
         self.release_needed = False  # уступаем главной копии: перед сном сохранить бэкап и написать «свободно»
         self.handover_to = ""        # 🔋 передаём работу запасной (кончается трафик)
         self.rest: dict = {}         # 🔋 {копия: месяц} для подписи при передаче
+        self.pin_set: str | None = None  # 📌 при передаче: None — как было, "" — снять, "имя" — закрепить
+        self._stop: asyncio.Task | None = None
 
     # --- подпись бэкапа ---------------------------------------------------------------------------
 
     def caption(self, holder: str | None = None, now: float | None = None, claim: Lease | None = None,
-                sb: tuple[str, int, float] | None = None, rest: dict | None = None) -> str:
+                sb: tuple[str, int, float] | None = None, rest: dict | None = None, pin: str | None = None) -> str:
         """Подпись закреплённого бэкапа: обычный текст + кто работает + машинная отметка.
         Отметки запасной копии (#sb) и «отдыхает» (#rest) переносятся из последней прочитанной подписи."""
         now = time.time() if now is None else now
@@ -243,20 +269,39 @@ class Failover:
         if any(m == month_of(wall) for m in rest.values()):
             human += "\n🔋 Отдыхает до 1-го числа (кончается трафик): " + ", ".join(
                 sorted(h for h, m in rest.items() if m == month_of(wall)))
+        if pin is None:
+            pin = self.pin_set if self.pin_set is not None else (last.pinned(wall) if last is not None else "")
+        if pin:
+            tag += f" #pin {pin} {month_of(wall)}"
+            human += f"\n📌 Закреплено вручную: {pin} (/host auto — снять)"
         return f"{BACKUP_CAPTION}\n{human}\n{tag}"
+
+    def _carry_claim(self, now: float) -> Lease | None:
+        """Свежая заявка другой копии из последней прочитанной подписи — её нельзя стирать своей отметкой.
+        (До v65 запасная копия при каждом сохранении бэкапа затирала заявку Render, и он не мог вернуться.)"""
+        last = self.last_lease
+        if last is None or not last.claim or last.claim in (self.me, FREE) or now - last.claim_ts >= STALE_SEC:
+            return None
+        return last
 
     def backup_caption(self) -> str:
         """Для TelegramBackup.save: при каждом сохранении бэкапа подпись = свежая отметка ведущего."""
         if self.role == "yielding":
             return self.yield_caption()
         self.last_write = time.time()
-        return self.caption(now=self.last_write)
+        return self.caption(now=self.last_write, claim=self._carry_claim(self.last_write))
+
+    async def refresh(self, bot) -> None:
+        """Перед сохранением бэкапа: свежая подпись, чтобы перенести в новую чужую заявку/отметки (v65)."""
+        if self.on and self.role == "leader":
+            await self.read(bot)
 
     def yield_caption(self) -> str:
         """Подпись «место свободно». 🔋 При передаче из-за трафика место — именно запасной, а мы отдыхаем."""
         if self.handover_to:
             now = time.time()
-            return self.caption(FREE, claim=Lease(FREE, 0, now, self.handover_to, 0, now), rest=self.rest)
+            return self.caption(FREE, claim=Lease(FREE, 0, now, self.handover_to, 0, now), rest=self.rest,
+                                pin=self.pin_set)
         return self.caption(FREE, claim=self.last_lease)
 
     async def read(self, bot) -> tuple[Lease | None, int | None]:
@@ -322,9 +367,10 @@ class Failover:
                     await self._edit(bot, mid, self.caption(lease.holder, now=lease.ts, claim=claim))
                     log.info("Резерв: %s главнее — прошу место у %s", self.me, lease.holder)
             elif (act == "wait" and mid is not None and lease is not None and not lease.legacy
-                  and lease.holder not in (FREE, self.me) and not lease.resting(self.me, now)
+                  and lease.holder not in (FREE, self.me)
                   and (lease.sb != self.me or now - lease.sb_ts > SB_EVERY_SEC)):
-                # 🔋 «я на месте»: ведущая увидит, что работу есть кому передать, если у неё кончится трафик
+                # 🔋 «я на месте»: ведущая увидит, что работу есть кому передать (кончится трафик или /host имя).
+                # v65: отмечаемся и когда отдыхаем — чтобы /host показывал, что копия жива и её можно вернуть
                 try:
                     await self._edit(bot, mid, self.caption(lease.holder, now=lease.ts, claim=lease,
                                                             sb=(self.me, self.prio, now)))
@@ -354,6 +400,9 @@ class Failover:
         if self.prio == 1 and self.prev_holder == "?":
             return (f"🖥 <b>Бот вернулся на основной хостинг «{self.me}»</b>. Запасная копия сохранила бэкап и уснула — "
                     "демо-счета, настройки и журнал на месте. Подробно: /host")
+        if self.prev_holder == "?":
+            return (f"🖥 <b>Бот переехал на хостинг «{self.me}»</b>: прошлая копия сама уступила место (команда /host "
+                    "или кончился трафик) и сохранила бэкап — демо-счета, настройки и журнал на месте. Подробно: /host")
         return (f"🖥 <b>Бот переехал на хостинг «{self.me}»</b>: копия «{self.prev_holder}» не отвечала "
                 f"{STALE_SEC // 60}+ мин (например, кончился лимит) или уступила место. Демо-счета, настройки и журнал "
                 "взяты из бэкапа (последние минуты до остановки могли не успеть сохраниться). Когда основная вернётся, "
@@ -377,7 +426,7 @@ class Failover:
             why = self.handover_reason(b, lease, now)
             if why:
                 return await self.hand_over(b, lease, why, now)
-            await self._edit(b.bot, b.backup.message_id, self.caption(now=now))
+            await self._edit(b.bot, b.backup.message_id, self.caption(now=now, claim=self._carry_claim(now)))
             self.last_write = now
             return act
         other = (lease.holder if act == "taken" else lease.claim) if lease else "?"
@@ -404,6 +453,8 @@ class Failover:
         tr = getattr(b, "traffic", None)
         if tr is None or lease is None or lease.legacy or not self.on:
             return None
+        if lease.pinned(now):
+            return None  # 📌 владелец сам выбрал, где работать, — трафик его выбор не отменяет
         other = lease.standby(now)
         if not other or other == self.me or lease.resting(other, now):
             return None  # запасной нет, или у неё самой кончился трафик — переезжать некуда
@@ -421,6 +472,7 @@ class Failover:
     async def hand_over(self, b, lease: Lease, why: str, now: float) -> str:
         """Передать работу запасной копии и отдыхать до конца месяца."""
         other = lease.standby(now)
+        self.pin_set = None
         self.rest = {**lease.rest, self.me: month_of(now)}
         self.handover_to = other
         self.reason = other
@@ -449,6 +501,98 @@ class Failover:
         except Exception as e:
             log.warning("Резерв: не удалось освободить место: %s", e)
 
+    # --- 📌 ручное управление (/host) ---------------------------------------------------------------
+
+    async def _write(self, b, caption: str, now: float) -> None:
+        await self._edit(b.bot, b.backup.message_id, caption)
+        self.last_write = now
+        self.last_lease = parse(caption)
+
+    def _ready(self, b) -> str | None:
+        if not self.on:
+            return "🖥 Резервный хостинг выключен (FAILOVER=0 или не задан ALLOWED_USER_IDS) — переключать нечего."
+        if self.role != "leader":
+            return "🖥 Эта копия сейчас уступает место — подожди минуту и проверь /host."
+        if b.backup is None or b.backup.message_id is None:
+            return "🖥 Бэкапа в Telegram ещё нет — отметку некуда записать. Подожди пару минут (/host)."
+        return None
+
+    async def pin_here(self, b, now: float | None = None) -> str:
+        """📌 Работать здесь до конца месяца: другие копии место не просят, трафик работу не переносит."""
+        now = time.time() if now is None else now
+        lease, _ = await self.read(b.bot)
+        rest = {h: m for h, m in (lease.rest if lease else {}).items() if h != self.me}
+        await self._write(b, self.caption(now=now, pin=self.me, rest=rest), now)
+        return (f"📌 <b>Закрепил бота на «{self.me}»</b> до конца месяца: другие копии ждут и не забирают работу "
+                f"(но если «{self.me}» пропадёт больше чем на {STALE_SEC // 60} мин — запасная всё равно включится). "
+                "Вернуть автоматический режим: /host auto")
+
+    async def auto(self, b, now: float | None = None) -> str:
+        """🤖 Снять закрепление и «отдых»: главная копия (Render) сама заберёт работу, если она на месте."""
+        now = time.time() if now is None else now
+        lease, _ = await self.read(b.bot)
+        await self._write(b, self.caption(now=now, claim=self._carry_claim(now), pin="", rest={}), now)
+        main = self.prio == 1
+        seen = lease.seen(now) if lease else {}
+        tail = ("Эта копия — основная, остаётся здесь." if main else
+                ("Основная копия на месте — заберёт работу в течение 1–3 минут, бот сам напишет."
+                 if seen else "Основная копия пока не отмечалась: как только она запустится, заберёт работу сама."))
+        return "🤖 <b>Автоматический режим</b>: закрепление и «отдых из-за трафика» сняты. " + tail
+
+    async def move_to(self, b, target: str, force: bool = False, now: float | None = None) -> str:
+        """➡️ Перенести работу на копию target: сохраняем бэкап, пишем «свободно для target», эта копия засыпает."""
+        now = time.time() if now is None else now
+        target = target.strip().lower()
+        if not re.fullmatch(r"[a-z0-9_.]{1,20}", target) or target == FREE:
+            return "🖥 Имя копии — латиница/цифры, например: <code>/host render</code> или <code>/host wispbyte</code>"
+        if target == self.me:
+            return await self.pin_here(b, now)
+        lease, _ = await self.read(b.bot)
+        seen = lease.seen(now) if lease else {}
+        if target not in seen and not force:
+            known = ", ".join(sorted(seen)) or "ни одна"
+            return (f"⚠️ Копия «{target}» не отмечалась последние {SB_FRESH_SEC // 60} мин (на месте: {known}). "
+                    f"Если перенести, а её нет — бот простоит ~{STALE_SEC // 60} мин, потом эта копия вернётся сама.\n"
+                    f"Всё равно перенести: <code>/host {target} force</code>")
+        self.rest = {h: m for h, m in (lease.rest if lease else {}).items() if h != target}
+        self.pin_set = target
+        self.handover_to = target
+        self.reason = target
+        self.role = "yielding"
+        self.release_needed = True
+        b.yielded = True
+        log.warning("Резерв: владелец переносит работу на %s", target)
+        self._stop = asyncio.create_task(self._stop_soon(b))  # из обработчика — отдельной задачей, после ответа
+        return (f"➡️ <b>Переношу бота на «{target}»</b> и закрепляю там до конца месяца. Сохраняю бэкап, эта копия "
+                f"(«{self.me}») засыпает. Через 1–2 минуты «{target}» напишет, что работает. Проверить: /host\n"
+                "Вернуть автоматический режим: /host auto")
+
+    @staticmethod
+    async def _stop_soon(b, delay: float = 2.0) -> None:
+        await asyncio.sleep(delay)  # ответ владельцу успевает уйти до остановки
+        await b.dp.stop_polling()
+
+    def known_hosts(self, now: float) -> list[str]:
+        lease = self.last_lease
+        names = {self.me}
+        if lease is not None and not lease.legacy:
+            names |= set(lease.seen(now)) | {h for h, m in lease.rest.items() if m == month_of(now)}
+            if lease.pinned(now):
+                names.add(lease.pinned(now))
+        if self.prev_holder and self.prev_holder != "?":
+            names.add(self.prev_holder)
+        names.discard(FREE)
+        names.discard("?")
+        return sorted(names, key=lambda h: (h != "render", h))
+
+    async def check_text(self, b, now: float | None = None) -> str:
+        """🔄 Свежая проверка: прочитать подпись бэкапа прямо сейчас и показать, кто где."""
+        try:
+            await self.read(b.bot)
+        except Exception as e:
+            return self.status_text(now) + f"\n⚠️ Не смог перечитать отметку: {e}"
+        return self.status_text(now)
+
     def status_text(self, now: float | None = None) -> str:
         now = time.time() if now is None else now
         if not self.on:
@@ -468,10 +612,32 @@ class Failover:
                          "«🖥 Запасной хостинг»)")
             resting = sorted(h for h, m in lease.rest.items() if m == month_of(now))
             if resting:
-                lines.append("Отдыхает до 1-го числа (кончился трафик): " + ", ".join(resting))
+                lines.append("Отдыхает до 1-го числа (кончился трафик): " + ", ".join(resting)
+                             + " — вернуть: /host auto")
+            for h, ts in sorted(lease.seen(now).items()):
+                if h != self.me:
+                    lines.append(f"👀 Копия <b>{h}</b> на месте и ждёт (отметилась {_ago(now - ts)} назад)")
+            pin = lease.pinned(now)
+            lines.append(f"📌 Закреплено вручную: <b>{pin}</b> до конца месяца (/host auto — снять)" if pin else
+                         "🤖 Режим: автоматический — основная копия забирает работу сама, когда она на месте")
         lines.append("Если настроен запасной хостинг (README → «🖥 Запасной хостинг»), копия там включится сама, когда "
                      f"эта пропадёт больше чем на {STALE_SEC // 60} мин, и уступит место, когда основная вернётся.")
+        lines.append("Команды: <code>/host render</code> — перенести на Render · <code>/host wispbyte</code> — на "
+                     "запасной · <code>/host auto</code> — автоматически · <code>/host</code> — проверить")
         return "\n".join(lines)
+
+
+def host_keyboard(fo: Failover, now: float | None = None):
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    now = time.time() if now is None else now
+    rows = []
+    for h in fo.known_hosts(now):
+        label = (f"📌 Закрепить здесь ({h})" if h == fo.me else f"➡️ Перенести на {h}")
+        rows.append([InlineKeyboardButton(text=label, callback_data=f"hs:mv:{h}")])
+    rows.append([InlineKeyboardButton(text="🤖 Авто", callback_data="hs:auto"),
+                 InlineKeyboardButton(text="🔄 Проверить", callback_data="hs:chk")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def standby(token: str, fo: Failover) -> str | None:
@@ -518,7 +684,8 @@ async def failover_loop(b: ArbitrageBot) -> None:
     """Ведущая копия: отметка раз в 2 минуты; если надо уступить — останавливает бота (main.py вернёт его в ожидание)."""
     fo = b.failover
     while True:
-        await asyncio.sleep(HB_SEC)
+        # запасная копия смотрит чаще: заявку вернувшейся основной надо заметить быстро (v65)
+        await asyncio.sleep(HB_SEC if fo.prio == 1 else WAIT_SEC)
         b._beats["failover"] = time.time()
         try:
             if await fo.beat(b) != "keep":
@@ -527,12 +694,51 @@ async def failover_loop(b: ArbitrageBot) -> None:
             log.warning("Резерв: отметка не поставлена: %s", e)
 
 
+async def host_action(b: ArbitrageBot, user_id: int | None, action: str, arg: str = "", force: bool = False) -> str:
+    """Общий обработчик /host и кнопок: chk | auto | mv."""
+    fo = b.failover
+    if action == "chk":
+        return await fo.check_text(b)
+    if not b.is_owner(user_id):
+        return "🖥 Переключать хостинг может только владелец."
+    why = fo._ready(b)
+    if why:
+        return why
+    try:
+        if action == "auto":
+            return await fo.auto(b)
+        return await fo.move_to(b, arg, force=force)
+    except Exception as e:
+        log.warning("Резерв: /host %s %s: %s", action, arg, e)
+        return f"⚠️ Не получилось: {e}. Попробуй ещё раз через минуту."
+
+
 def register(b: ArbitrageBot) -> None:
-    from aiogram.filters import Command
-    from aiogram.types import Message
+    from aiogram import F
+    from aiogram.filters import Command, CommandObject
+    from aiogram.types import CallbackQuery, Message
 
     @b.dp.message(Command("host", "хост"))
-    async def cmd_host(message: Message) -> None:
+    async def cmd_host(message: Message, command: CommandObject) -> None:
         if not b._allowed(message):
             return
-        await b._send(message.chat.id, b.failover.status_text())
+        args = (command.args or "").lower().split()
+        uid = message.from_user.id if message.from_user else None
+        if not args or args[0] in ("check", "проверить", "проверка", "status"):
+            text = await host_action(b, uid, "chk")
+        elif args[0] in ("auto", "авто"):
+            text = await host_action(b, uid, "auto")
+        else:
+            text = await host_action(b, uid, "mv", args[0], force=any(a in ("force", "!", "да") for a in args[1:]))
+        await b._send(message.chat.id, text, host_keyboard(b.failover) if b.failover.on and not b.yielded else None)
+
+    @b.dp.callback_query(F.data.startswith("hs:"))
+    async def cb_host(cb: CallbackQuery) -> None:
+        if not b._allowed_user(cb.from_user.id):
+            await cb.answer()
+            return
+        await cb.answer()
+        parts = (cb.data or "").split(":", 2)
+        chat_id = cb.message.chat.id if cb.message else cb.from_user.id
+        text = await host_action(b, cb.from_user.id, parts[1], parts[2] if len(parts) > 2 else "")
+        await b._send(chat_id, text, host_keyboard(b.failover) if b.failover.on and not b.yielded else None)
