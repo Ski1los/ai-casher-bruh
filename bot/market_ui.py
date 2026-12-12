@@ -63,9 +63,11 @@ async def rug_text(b: ArbitrageBot, mint: str) -> str:
         return "RugCheck не знает такой токен (или адрес не из сети Solana)."
     pairs = best_pairs(await b.dex.tokens("solana", [mint]), limit=1)
     head = f"🛡 <b>RugCheck</b> <code>{html.escape(mint)}</code>"
+    from .holders import lines as holder_lines
+    who = holder_lines(rug.get("holders"))  # 🕵️ v64: связанные кошельки, дев, бандлы
     if pairs:
-        return head + "\n\n" + pair_text(pairs[0], rug, detailed=True)
-    lines = [head, f"Риск: {rug['score']}/100 ({rug['label']})"]
+        return head + "\n\n" + pair_text(pairs[0], rug, detailed=True) + ("\n\n" + "\n".join(who) if who else "")
+    lines = [head, f"Риск: {rug['score']}/100 ({rug['label']})", *who]
     for r in rug["risks"][:8]:
         icon = "🔴" if r["level"] == "danger" else "🟡"
         lines.append(f"{icon} {html.escape(r['name'])}: {html.escape(r['description'])}")
