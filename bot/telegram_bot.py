@@ -524,6 +524,18 @@ class ArbitrageBot:
                 self.copy.restore(json.loads(self.copy_file.read_text("utf-8")))
             except (ValueError, TypeError) as e:
                 log.warning("Не удалось прочитать %s: %s", self.copy_file, e)
+        # Axiom: импортируем 200 публичных адресов из статического watchlist без сетевых
+        # запросов при старте. Существующее состояние и ручные имена всегда имеют приоритет.
+        watchlist_file = DATA_DIR / "axioma_wallets.json"
+        if watchlist_file.exists():
+            try:
+                watchlist = json.loads(watchlist_file.read_text("utf-8"))
+                entries = watchlist.get("wallets", []) if isinstance(watchlist, dict) else watchlist
+                added = self.copy.seed_wallets(entries)
+                if added:
+                    log.info("Axiom: добавлено %d новых адресов наблюдения", added)
+            except (OSError, ValueError, TypeError) as e:
+                log.warning("Не удалось загрузить Axiom watchlist %s: %s", watchlist_file, e)
         # 💸 реальные сделки с мемкоинами: отдельный кошелёк бота из SOLANA_TRADER_KEY (bot/memetrade.py).
         # Состояние лежит внутри копитрейдинга (copy.st["real"]) — сохраняется и бэкапится вместе с ним.
         self.meme = MemeTrader(self.copy)
