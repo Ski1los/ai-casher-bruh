@@ -564,6 +564,7 @@ class ArbitrageBot:
         self.news = news.News(self)
         self.brain = market_brain.Brain(self)  # 🧠 общая картина рынка: режим, обвал → пауза покупок
         self.trader.brain = self.brain  # все реальные покупки CEX проходят через общий фильтр свежести/режима рынка
+        self.meme.market_gate = self.trader.market_block_reason  # тот же фильтр защищает реальные покупки Solana
         # 🤖 торговля по новостям: новость → токен → проверки → сделка; демо, потом реал (bot/news_trade.py)
         self.newstrade = news_trade.NewsTrader(self)
         # 🎯 снайпер мемкоинов: новость/сигнал → токен → проверки риска → сделка за секунды (bot/sniper.py);
