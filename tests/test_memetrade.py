@@ -306,6 +306,18 @@ def test_auto_copy_star_wallet_buys_and_sells_after_wallet():
     assert not mt.st["positions"] and mt.st["stats"]["wins"] == 1
 
 
+def test_real_copy_scope_defaults_to_star_and_good_without_enabling_trading():
+    now = time.time()
+    ct, _, _ = setup(now)
+    mt = MemeTrader(ct, env={}, wallet=None)
+    assert mt.st['scope'] == 'good'
+    assert mt.st['on'] is False
+    ct.st['real'] = {'scope': 'star', 'on': False}
+    mt2 = MemeTrader(ct, env={}, wallet=None)
+    assert mt2.st['scope'] == 'good'
+    assert mt2.st['on'] is False
+
+
 def test_auto_copy_scope_filter_and_limits():
     now = time.time()
     ct, rpc, dex = setup(now)
