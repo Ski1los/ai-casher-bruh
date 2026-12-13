@@ -501,6 +501,11 @@ class CopyTrader:
     def active(self) -> list[str]:
         return [a for a, w in self.st["wallets"].items() if w["status"] != "dropped" or w["source"] == "user"]
 
+    def auto_active_count(self) -> int:
+        """Только автонайденные адреса занимают лимит авто-подбора; Axiom/user watchlist не вытесняется."""
+        return sum(1 for w in self.st["wallets"].values()
+                   if w.get("source") == "auto" and w.get("status") != "dropped")
+
     # --- калибровка комиссий по настоящим котировкам Jupiter -----------------------------
 
     def cost_side(self) -> float:
@@ -569,7 +574,7 @@ class CopyTrader:
         now = time.time() if now is None else now
         w = self.st["wallets"].get(address)
         if w is None:
-            if len(self.active()) >= MAX_ACTIVE and source == "auto":
+            if self.auto_active_count() >= MAX_ACTIVE and source == "auto":
                 raise WalletError("уже отслеживаю максимум кошельков")
             w = self._new_wallet(name or short(address), source, now)
             self.st["wallets"][address] = w
@@ -861,7 +866,7 @@ class CopyTrader:
         """Ранние покупатели выросших токенов → кандидаты → анализ истории → в отслеживание.
         Возвращает строки-отчёт для человека."""
         now = time.time() if now is None else now
-        every = DISCOVER_FAST_SEC if len(self.active()) < DISCOVER_FEW else DISCOVER_EVERY_SEC
+        every = DISCOVER_FAST_SEC if self.auto_active_count() < DISCOVER_FEW else DISCOVER_EVERY_SEC
         from . import traffic
         if not force and (now - self.st["discovered_at"] < every * traffic.factor()
                           or not traffic.allow("copy_discover")):
@@ -906,7 +911,7 @@ class CopyTrader:
             if addr in self.st["wallets"] or addr in self.st["graveyard"]:
                 continue
             c = cands[addr]
-            if len(self.active()) >= MAX_ACTIVE and self._weakest() is None:
+            if self.auto_active_count() >= MAX_ACTIVE and self._weakest() is None:
                 break  # мест нет и вытеснить некого — всех текущих проверяем копиями
             tried += 1
             try:
@@ -921,7 +926,7 @@ class CopyTrader:
                 self.st["graveyard"] = (self.st["graveyard"] + [addr])[-300:]
                 report.append(f"{short(addr)}: {grade_text(hist['grade'])} — не беру")
                 continue
-            if len(self.active()) >= MAX_ACTIVE:
+            if self.auto_active_count() >= MAX_ACTIVE:
                 weak = self._weakest() if hist and hist.get("hot") else None
                 if weak is None:  # место освобождаем только ради 🔥 кошелька с большим плюсом
                     cands[addr] = c
