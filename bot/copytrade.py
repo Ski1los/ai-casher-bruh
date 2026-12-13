@@ -599,7 +599,11 @@ class CopyTrader:
         w = self.st["wallets"].pop(address, None)
         for k in [k for k, p in self.st["open"].items() if p["wallet"] == address]:
             del self.st["open"][k]
-        self.changes += 1
+        if w and w.get("source") == "axioma":
+            # Явное удаление из статического списка должно переживать перезапуск.
+            self.st["graveyard"] = (self.st["graveyard"] + [address])[-300:]
+        if w is not None:
+            self.changes += 1
         return w is not None
 
     async def _signatures(self, address: str, limit: int, until: str | None = None, before: str | None = None):
