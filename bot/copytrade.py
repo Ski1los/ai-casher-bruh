@@ -666,8 +666,9 @@ class CopyTrader:
                 self.last_error = f"DexScreener: {e}"
                 return []
             order = sorted(self.active(), key=lambda a: self.st["wallets"][a]["checked"])[:POLL_PER_STEP]
-            # 1) сеть — параллельно: новые подписи всех кошельков сразу (узел ограничен семафором SolanaRpc)
-            found = await asyncio.gather(*(self._signatures(a, 15, until=self.st["wallets"][a]["cursor"])
+            self._tx_budget = MAX_TX_PER_STEP
+            # 1) сеть — параллельно: подписи 15 адресов; тяжёлые транзакции ограничены общим бюджетом шага.
+            found = await asyncio.gather(*(self._signatures(a, POLL_SIGNATURE_LIMIT, until=self.st["wallets"][a]["cursor"])
                                            for a in order), return_exceptions=True)
             throttled = 0
             # 2) разбор — по очереди, чтобы позиции и лимиты не перепутались
