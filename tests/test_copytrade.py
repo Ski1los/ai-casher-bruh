@@ -301,7 +301,8 @@ def test_axioma_watchlist_seeds_200_wallets_without_startup_rpc_burst():
     from bot.copytrade import POLL_PER_STEP
 
     now = time.time()
-    ct, rpc, _dex = setup(now)
+    rpc, dex = FakeRpc(), FakeDex()
+    ct = CopyTrader(dex, rpc)
     watchlist = json.loads((Path(__file__).resolve().parents[1] / "data" / "axioma_wallets.json").read_text("utf-8"))
     entries = watchlist["wallets"]
     assert len(entries) == 200
