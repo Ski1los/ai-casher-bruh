@@ -442,6 +442,8 @@ class SolanaRpc:
         self.urls = ([own] if own else []) + [u for u in (DEFAULT_RPC, *FALLBACK_RPCS) if u != own]
         self._session: aiohttp.ClientSession | None = None
         self._sem = asyncio.Semaphore(3)
+        # A bad public endpoint must not be hit on every 10-second polling step.
+        self._cooldowns: dict[str, float] = {}
 
     async def close(self) -> None:
         if self._session is not None:
@@ -453,17 +455,36 @@ class SolanaRpc:
             self._session = aiohttp.ClientSession()
         last: BaseException | None = None
         async with self._sem:
-            for url in list(self.urls):
+            now = time.monotonic()
+            available = [url for url in self.urls if self._cooldowns.get(url, 0.0) <= now]
+            if not available:
+                retry_in = max(1, int(min(self._cooldowns.get(url, now) for url in self.urls) - now))
+                raise WalletError(f"все узлы Solana временно охлаждаются; повтор через ~{retry_in} с")
+            for url in available:
                 try:
                     res = await _rpc(self._session, url, method, params)
                 except (WalletError, aiohttp.ClientError, asyncio.TimeoutError) as e:
                     last = e
+                    message = str(e).lower()
+                    if "ошибкой 400" in message:
+                        cooldown = 90.0
+                    elif "ошибкой 401" in message or "ошибкой 403" in message:
+                        cooldown = 300.0
+                    elif "429" in message or "подождать" in message:
+                        cooldown = 45.0
+                    elif "ошибкой 5" in message or isinstance(e, (aiohttp.ClientError, asyncio.TimeoutError)):
+                        cooldown = 15.0
+                    else:
+                        cooldown = 10.0
+                    self._cooldowns[url] = time.monotonic() + cooldown
+                    log.warning("Solana RPC endpoint cooled down for %.0fs (%s): %s", cooldown, url, str(e)[:180])
                     continue
+                self._cooldowns.pop(url, None)
                 if url != self.urls[0]:
                     self.urls.remove(url)
                     self.urls.insert(0, url)
                 return res
-        raise WalletError(str(last) if last else "нет узлов Solana")
+        raise WalletError(str(last) if last else "нет доступных узлов Solana")
 
 
 # ---------------------------------------------------------------------------
@@ -678,7 +699,7 @@ class CopyTrader:
                         raise sigs
                     await self._poll(addr, now, sol, events, sigs)
                 except Exception as e:
-                    throttled += "подождать" in str(e) or "429" in str(e)
+                    throttled += any(x in str(e).lower() for x in ("подождать", "429", "временно охлаждаются", "ошибкой 400", "ошибкой 403"))
                     self.last_error = f"кошелёк {short(addr)}: {e}"
                     log.info("Копитрейдинг %s: %s", addr, e)
             # 3) разгребаем старые очереди остальных кошельков в том же бюджете, не дожидаясь их следующего круга.
