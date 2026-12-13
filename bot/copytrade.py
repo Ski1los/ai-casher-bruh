@@ -419,7 +419,7 @@ def buy_links(mint: str) -> dict[str, str]:
 def new_state() -> dict:
     return {"on": False, "signals": True, "wallets": {}, "open": {}, "closed": [], "filter": dict(FILTER_DEFAULT),
             "lessons": [], "mistakes": {}, "candidates": {}, "graveyard": [], "discovered_at": 0.0,
-            "signal_log": {}, "stats": {"copies": 0, "skipped_stale": 0, "no_pair": 0}, "real": {},
+            "signal_log": {}, "stats": {"copies": 0, "skipped_stale": 0, "no_pair": 0, "pending_dropped": 0}, "real": {},
             "mentors": {}, "calib": {"rts": [], "cost": None}, "profit": {},
             "autonomy": {}, "pulse": {},
             # v50: эти разделы раньше терялись при восстановлении из бэкапа (restore берёт только известные ключи)
@@ -479,6 +479,7 @@ class CopyTrader:
         self.changes = 0  # растёт при каждом изменении: пора сохранить в бэкап
         self._sol_usd: tuple[float, float] = (0.0, 0.0)
         self._busy = asyncio.Lock()
+        self._tx_budget = MAX_TX_PER_STEP
         self.opened_now: list[str] = []
         self.closed_now: list[tuple[str, dict, str]] = []
 
@@ -492,6 +493,10 @@ class CopyTrader:
         if isinstance(raw, dict):
             st.update({k: v for k, v in raw.items() if k in st})
             st["filter"] = {**FILTER_DEFAULT, **(st.get("filter") or {})}
+        st["stats"] = {**new_state()["stats"], **(st.get("stats") or {})}
+        for wallet in (st.get("wallets") or {}).values():
+            if isinstance(wallet, dict):
+                wallet.setdefault("pending_sigs", [])
         self.st = st
 
     @property
@@ -540,7 +545,7 @@ class CopyTrader:
     def _new_wallet(self, name: str, source: str, now: float) -> dict:
         return {"name": name, "source": source, "added": now, "status": "watch", "cursor": None, "checked": 0.0,
                 "hist": None, "rets": [], "n": 0, "wins": 0, "sum": 0.0, "streak": 0, "chase": [],
-                "last_trade": None, "reason": "", "tokens": []}
+                "last_trade": None, "reason": "", "tokens": [], "pending_sigs": []}
 
     def seed_wallets(self, entries: list[dict], now: float | None = None) -> int:
         """Добавить статический watchlist (Axiom/GMGN) без сетевых запросов при старте.
@@ -672,6 +677,18 @@ class CopyTrader:
                     throttled += "подождать" in str(e) or "429" in str(e)
                     self.last_error = f"кошелёк {short(addr)}: {e}"
                     log.info("Копитрейдинг %s: %s", addr, e)
+            # 3) разгребаем старые очереди остальных кошельков в том же бюджете, не дожидаясь их следующего круга.
+            if self._tx_budget > 0:
+                pending = [a for a in self.active() if a not in order and self.st["wallets"][a].get("pending_sigs")]
+                pending.sort(key=lambda a: (self.st["wallets"][a]["pending_sigs"][0].get("blockTime") or 0, a))
+                for addr in pending:
+                    if self._tx_budget <= 0:
+                        break
+                    try:
+                        await self._poll(addr, now, sol, events, [], update_checked=False)
+                    except Exception as e:
+                        self.last_error = f"очередь кошелька {short(addr)}: {e}"
+                        log.info("Очередь копитрейдинга %s: %s", addr, e)
             # узел душит запросы — реже ходим, всё в порядке — возвращаемся к быстрому шагу
             self.step_sec = min(MAX_STEP_SEC, self.step_sec * 2) if throttled else STEP_SEC
             try:
@@ -681,26 +698,48 @@ class CopyTrader:
             self._sleepers(now, events)
             return events
 
-    async def _poll(self, addr: str, now: float, sol_usd: float, events: list[dict], sigs: list | None = None) -> None:
+    async def _poll(self, addr: str, now: float, sol_usd: float, events: list[dict], sigs: list | None = None,
+                   update_checked: bool = True) -> None:
         w = self.st["wallets"][addr]
         if sigs is None:
-            sigs = await self._signatures(addr, 15, until=w["cursor"])
-        w["checked"] = now
+            sigs = await self._signatures(addr, POLL_SIGNATURE_LIMIT, until=w["cursor"])
+        if update_checked:
+            w["checked"] = now
         first_time = not w.get("primed")
         if first_time:
             w["primed"] = True
             self.changes += 1
-        if not sigs:
+        if sigs:
+            w["cursor"] = sigs[0]["signature"]
+            self.changes += 1
+            if first_time:  # старые сделки не копируем: начинаем с этой сигнатуры
+                return
+            pending = w.setdefault("pending_sigs", [])
+            known = {x.get("signature") for x in pending}
+            # RPC отдаёт новые подписи первыми; очередь хранит их в хронологическом порядке.
+            for item in reversed(sigs):
+                signature = item.get("signature")
+                if item.get("err") is None and signature and signature not in known:
+                    pending.append({"signature": signature, "blockTime": item.get("blockTime")})
+                    known.add(signature)
+            if len(pending) > PENDING_KEEP:
+                dropped = len(pending) - PENDING_KEEP
+                del pending[:dropped]
+                self.st["stats"]["pending_dropped"] = self.st["stats"].get("pending_dropped", 0) + dropped
+        elif first_time:
             return
-        w["cursor"] = sigs[0]["signature"]
-        self.changes += 1
-        if first_time:  # старые сделки не копируем: начинаем с этого момента
-            return
-        for s in [s for s in sigs if s.get("err") is None][:NEW_TX_PER_WALLET][::-1]:
-            sw = parse_swap(await self._tx(s["signature"]), addr)
+
+        pending = w.setdefault("pending_sigs", [])
+        take = min(NEW_TX_PER_WALLET, max(0, self._tx_budget))
+        for _ in range(min(take, len(pending))):
+            item = pending[0]
+            tx = await self._tx(item["signature"])
+            sw = parse_swap(tx, addr)
             if sw:
                 w["last_trade"] = sw["ts"] or now
                 await self._on_swap(addr, w, sw, now, sol_usd, events)
+            pending.pop(0)
+            self._tx_budget = max(0, self._tx_budget - 1)
 
     async def _on_swap(self, addr: str, w: dict, sw: dict, now: float, sol_usd: float, events: list[dict]) -> None:
         key = f"{addr}|{sw['mint']}"
