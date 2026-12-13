@@ -69,10 +69,14 @@ def short(address: str) -> str:
 async def _rpc(session: aiohttp.ClientSession, url: str, method: str, params: list):
     body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     async with session.post(url, json=body, timeout=aiohttp.ClientTimeout(total=15)) as r:
-        if r.status == 429:
-            raise WalletError("узел Solana просит подождать (слишком много запросов). Можно указать свой SOLANA_RPC_URL")
         if r.status >= 400:
-            raise WalletError(f"узел Solana ответил ошибкой {r.status}")
+            # Keep a short provider response: HTTP 400 often contains the actual invalid-params
+            # reason, while a generic status made it impossible to distinguish bad requests
+            # from a temporary provider outage.
+            detail = (await r.text())[:240].replace("\\n", " ").strip()
+            if r.status == 429:
+                raise WalletError("узел Solana просит подождать (HTTP 429): " + detail)
+            raise WalletError(f"узел Solana ответил ошибкой {r.status}: {detail}")
         data = await r.json(content_type=None)
     if data.get("error"):
         msg = (data["error"] or {}).get("message", "ошибка")
