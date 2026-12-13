@@ -199,6 +199,28 @@ def setup(now):
     return ct, rpc, dex
 
 
+def test_copytrade_backlog_queue_processes_all_signatures_without_skipping():
+    from bot.copytrade import NEW_TX_PER_WALLET
+
+    now = time.time()
+    ct, rpc, dex = setup(now)
+    dex.set_price(MINT, 0.015)
+    for k in range(10):
+        rpc.push(W, buy_tx(f"burst{k}", now + k + 1, amount=100.0, sol=0.01, new_account=False))
+
+    run(ct.step(now + 20))
+    wallet = ct.st["wallets"][W]
+    assert len(wallet["pending_sigs"]) == 10 - NEW_TX_PER_WALLET
+    assert ct._tx_budget == 40 - NEW_TX_PER_WALLET
+    assert f"{W}|{MINT}" in ct.st["open"]
+
+    # Даже без новых подписей следующая итерация продолжает очередь, а не теряет хвост.
+    run(ct.step(now + 30))
+    assert wallet["pending_sigs"] == []
+    assert ct._tx_budget == 40 - 2
+    assert ct.st["open"][f"{W}|{MINT}"]["w_amount"] == 1000.0
+
+
 def test_copy_buy_then_wallet_sell_closes_paper_copy_with_costs():
     now = time.time()
     ct, rpc, dex = setup(now)
@@ -293,6 +315,47 @@ def test_discover_finds_early_buyers_and_rejects_bots():
     assert sniper not in ct.st["wallets"]
     assert any("MOODENG" in r for r in report) and any("бот-снайпер" in r for r in report)
     assert run(ct.discover(now + 60)) == []  # не чаще раза в 2 часа
+
+
+def test_axioma_watchlist_seeds_200_wallets_without_startup_rpc_burst():
+    import json
+    from pathlib import Path
+    from bot.copytrade import POLL_PER_STEP
+
+    now = time.time()
+    rpc, dex = FakeRpc(), FakeDex()
+    ct = CopyTrader(dex, rpc)
+    watchlist = json.loads((Path(__file__).resolve().parents[1] / "data" / "axioma_wallets.json").read_text("utf-8"))
+    entries = watchlist["wallets"]
+    assert len(entries) == 200
+    assert ct.seed_wallets(entries, now) == 200
+    assert len(ct.active()) == 200
+    assert ct.auto_active_count() == 0
+    assert rpc.calls == []  # импорт не делает 200 сетевых запросов на старте
+
+    # Лимит авто-подбора не блокируется 200 адресами из Axiom.
+    run(ct.add_wallet(W, "авто-кандидат", "auto", now + 1))
+    assert ct.auto_active_count() == 1
+    rpc.calls.clear()
+
+    # Уже добавленный вручную кошелёк не перезаписывается данными watchlist.
+    first = entries[0]["address"]
+    ct.st["wallets"][first]["source"] = "user"
+    ct.st["wallets"][first]["name"] = "Моё имя"
+    assert ct.seed_wallets(entries, now + 1) == 0
+    assert ct.st["wallets"][first]["name"] == "Моё имя"
+
+    # Round-robin опрашивает только один пакет за шаг, а не все 200 сразу.
+    ct.st["on"] = True
+    run(ct.step(now + 2))
+    assert len(rpc.calls) == POLL_PER_STEP
+    assert len([w for w in ct.st["wallets"].values() if w["checked"] > 0]) == POLL_PER_STEP
+
+    # Удалённый пользователем адрес Axiom не должен возвращаться при следующем запуске.
+    removed = entries[1]["address"]
+    assert ct.remove_wallet(removed)
+    assert removed in ct.st["graveyard"]
+    assert ct.seed_wallets(entries, now + 3) == 0
 
 
 def test_export_restore_and_texts():

@@ -403,6 +403,7 @@ class Trader:
         self.balance_cache: dict[str, tuple[float, list]] = {}
         self.savings = None  # 💰 копилка Bybit Earn (bot/savings.py): ставит бот, если она есть
         self.capital = None  # 🛡 щит капитала (bot/capital.py): режет размер и ставит стоп у пола
+        self.brain = None  # 🧠 общий рыночный фильтр; подключается ArbitrageBot после создания Brain
         self._lock = asyncio.Lock()  # одна операция с деньгами за раз
         for name, cred in self.creds.items():
             self._apply_creds(name, cred)
@@ -430,6 +431,32 @@ class Trader:
             return f"ключ не работает: {status}"
         if self.state.live:  # в тесте ордера не уходят, права ключа не важны
             return key_trade_problem(name, self.key_info.get(name))
+        return None
+
+    def market_block_reason(self, now: float | None = None) -> str | None:
+        """Fail-closed gate для всех реальных покупок CEX: свежий рынок обязателен, ИИ не может его обойти."""
+        brain = self.brain
+        if brain is None:
+            return None  # совместимость для автономных тестов/инструментов; в Telegram brain всегда подключён
+        now = time.time() if now is None else now
+        if not brain.fresh(now):
+            return "рыночные данные BTC/ETH/SOL отсутствуют или устарели — реальные покупки заблокированы"
+        btc = (brain.coins or {}).get("BTC") or {}
+        h1 = btc.get("chg_1h")
+        if h1 is None:
+            return "нет свежего изменения BTC за час — реальные покупки заблокированы"
+        if h1 <= -2.0:
+            return f"BTC {h1:+.2f}% за час — реальные покупки на паузе"
+        funding = [x.get("funding_pct") for x in (brain.coins or {}).values()
+                   if x.get("funding_pct") is not None]
+        if funding and sum(funding) / len(funding) <= -0.05:
+            return f"средний фандинг {sum(funding) / len(funding):+.3f}% — реальные покупки на паузе"
+        score = (brain.reg or {}).get("score")
+        if score is not None and score <= -40:
+            return f"режим рынка {score:+d} из ±100 — реальные покупки на паузе"
+        pause = brain.pause(now)
+        if pause:
+            return pause[1]
         return None
 
     async def check_keys(self) -> dict[str, str]:
@@ -1012,6 +1039,10 @@ class Trader:
     async def execute_plan(self, plan_id: str) -> TradeRecord:
         plan = self.get_plan(plan_id)
         async with self._lock:
+            if self.state.live and plan.side == "buy":
+                reason = self.market_block_reason()
+                if reason:
+                    raise TradeError(reason)
             self.pending.pop(plan_id, None)
             ex = self._ex(plan.exchange)
             self._check_limits(plan.usd_value, plan.side == "buy", plan.source)
@@ -1205,6 +1236,11 @@ class Trader:
         need = self.settings.tri_min_profit_percent if min_net is None else min_net
         async with self._lock:
             if self.state.live:
+                reason = self.market_block_reason()
+                if reason:
+                    blocked = TriExecution(False, True, opp, float(amount or 0.0))
+                    blocked.reason, blocked.code = reason, "market"
+                    return blocked
                 ex = self._ex(name)
                 free = await self.spendable(name, start)
             else:  # 🧪 тест: ключ не обязателен — баланс читаем, если можем, иначе считаем на лимите сделки

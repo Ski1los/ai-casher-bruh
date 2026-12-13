@@ -50,11 +50,14 @@ MAX_HOLD_SEC = 48 * 3600
 STALE_SEC = 15 * 60  # покупку старше 15 минут копировать поздно
 RUG_LIQ_DROP = 0.3  # ликвидность упала до 30% от входа — выходим (похоже на слив пула)
 
-STEP_SEC = 30  # шаг копирования: чем быстрее заметили покупку кошелька, тем ближе наша цена к его цене
-MAX_STEP_SEC = 180  # узел Solana просит подождать — шаг растёт до 3 минут и сам возвращается к 30 с
-MAX_ACTIVE = 15  # сколько кошельков отслеживать одновременно (бесплатный узел Solana не любит лишних запросов)
-POLL_PER_STEP = MAX_ACTIVE  # проверяем все кошельки каждый шаг: 15 лёгких запросов за 30 с — далеко от лимитов узла
+STEP_SEC = 10  # быстрый шаг: 15 адресов опрашиваются каждые 10 с
+MAX_STEP_SEC = 180  # узел Solana просит подождать — шаг растёт до 3 минут и сам возвращается к 10 с
+MAX_ACTIVE = 15  # лимит автоматически найденных кошельков; curated/user watchlists не вытесняются
+POLL_PER_STEP = MAX_ACTIVE  # round-robin: 200 адресов проходят примерно за 2 мин 13 с
+POLL_SIGNATURE_LIMIT = 50
 NEW_TX_PER_WALLET = 8
+MAX_TX_PER_STEP = 40  # жёсткий общий бюджет RPC getTransaction на один шаг
+PENDING_KEEP = 100  # ограничение очереди на кошелёк: защита памяти при экстремальной активности
 DISCOVER_EVERY_SEC = 2 * 3600
 DISCOVER_FAST_SEC = 20 * 60  # пока кошельков мало (< DISCOVER_FEW) — ищем чаще: без них нет ни копий, ни демо-сделок
 DISCOVER_FEW = 5
@@ -419,7 +422,7 @@ def buy_links(mint: str) -> dict[str, str]:
 def new_state() -> dict:
     return {"on": False, "signals": True, "wallets": {}, "open": {}, "closed": [], "filter": dict(FILTER_DEFAULT),
             "lessons": [], "mistakes": {}, "candidates": {}, "graveyard": [], "discovered_at": 0.0,
-            "signal_log": {}, "stats": {"copies": 0, "skipped_stale": 0, "no_pair": 0}, "real": {},
+            "signal_log": {}, "stats": {"copies": 0, "skipped_stale": 0, "no_pair": 0, "pending_dropped": 0}, "real": {},
             "mentors": {}, "calib": {"rts": [], "cost": None}, "profit": {},
             "autonomy": {}, "pulse": {},
             # v50: эти разделы раньше терялись при восстановлении из бэкапа (restore берёт только известные ключи)
@@ -479,6 +482,7 @@ class CopyTrader:
         self.changes = 0  # растёт при каждом изменении: пора сохранить в бэкап
         self._sol_usd: tuple[float, float] = (0.0, 0.0)
         self._busy = asyncio.Lock()
+        self._tx_budget = MAX_TX_PER_STEP
         self.opened_now: list[str] = []
         self.closed_now: list[tuple[str, dict, str]] = []
 
@@ -492,6 +496,10 @@ class CopyTrader:
         if isinstance(raw, dict):
             st.update({k: v for k, v in raw.items() if k in st})
             st["filter"] = {**FILTER_DEFAULT, **(st.get("filter") or {})}
+        st["stats"] = {**new_state()["stats"], **(st.get("stats") or {})}
+        for wallet in (st.get("wallets") or {}).values():
+            if isinstance(wallet, dict):
+                wallet.setdefault("pending_sigs", [])
         self.st = st
 
     @property
@@ -500,6 +508,11 @@ class CopyTrader:
 
     def active(self) -> list[str]:
         return [a for a, w in self.st["wallets"].items() if w["status"] != "dropped" or w["source"] == "user"]
+
+    def auto_active_count(self) -> int:
+        """Только автонайденные адреса занимают лимит авто-подбора; Axiom/user watchlist не вытесняется."""
+        return sum(1 for w in self.st["wallets"].values()
+                   if w.get("source") == "auto" and w.get("status") != "dropped")
 
     # --- калибровка комиссий по настоящим котировкам Jupiter -----------------------------
 
@@ -535,7 +548,32 @@ class CopyTrader:
     def _new_wallet(self, name: str, source: str, now: float) -> dict:
         return {"name": name, "source": source, "added": now, "status": "watch", "cursor": None, "checked": 0.0,
                 "hist": None, "rets": [], "n": 0, "wins": 0, "sum": 0.0, "streak": 0, "chase": [],
-                "last_trade": None, "reason": "", "tokens": []}
+                "last_trade": None, "reason": "", "tokens": [], "pending_sigs": []}
+
+    def seed_wallets(self, entries: list[dict], now: float | None = None) -> int:
+        """Добавить статический watchlist (Axiom/GMGN) без сетевых запросов при старте.
+
+        Seed-кошельки участвуют в том же честном round-robin опросе, что и остальные.
+        История не загружается пачкой при запуске: это предотвращает сотни RPC-запросов
+        и всплеск памяти на Render. Первый шаг только запоминает текущую сигнатуру.
+        """
+        now = time.time() if now is None else now
+        if not isinstance(entries, list):
+            return 0
+        added = 0
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            address = str(item.get("address") or item.get("trackedWalletAddress") or "").strip()
+            if not valid_address(address) or address in self.st["wallets"] or address in self.st["graveyard"]:
+                continue
+            name = str(item.get("name") or short(address)).strip()[:48] or short(address)
+            self.st["wallets"][address] = self._new_wallet(name, "axioma", now)
+            added += 1
+        if added:
+            self.changes += added
+            log.info("Axiom watchlist: добавлено %d кошельков; опрос пакетами по %d", added, POLL_PER_STEP)
+        return added
 
     async def add_wallet(self, address: str, name: str = "", source: str = "user", now: float | None = None) -> dict:
         address = address.strip()
@@ -544,7 +582,7 @@ class CopyTrader:
         now = time.time() if now is None else now
         w = self.st["wallets"].get(address)
         if w is None:
-            if len(self.active()) >= MAX_ACTIVE and source == "auto":
+            if self.auto_active_count() >= MAX_ACTIVE and source == "auto":
                 raise WalletError("уже отслеживаю максимум кошельков")
             w = self._new_wallet(name or short(address), source, now)
             self.st["wallets"][address] = w
@@ -569,7 +607,11 @@ class CopyTrader:
         w = self.st["wallets"].pop(address, None)
         for k in [k for k, p in self.st["open"].items() if p["wallet"] == address]:
             del self.st["open"][k]
-        self.changes += 1
+        if w and w.get("source") == "axioma":
+            # Явное удаление из статического списка должно переживать перезапуск.
+            self.st["graveyard"] = (self.st["graveyard"] + [address])[-300:]
+        if w is not None:
+            self.changes += 1
         return w is not None
 
     async def _signatures(self, address: str, limit: int, until: str | None = None, before: str | None = None):
@@ -624,8 +666,9 @@ class CopyTrader:
                 self.last_error = f"DexScreener: {e}"
                 return []
             order = sorted(self.active(), key=lambda a: self.st["wallets"][a]["checked"])[:POLL_PER_STEP]
-            # 1) сеть — параллельно: новые подписи всех кошельков сразу (узел ограничен семафором SolanaRpc)
-            found = await asyncio.gather(*(self._signatures(a, 15, until=self.st["wallets"][a]["cursor"])
+            self._tx_budget = MAX_TX_PER_STEP
+            # 1) сеть — параллельно: подписи 15 адресов; тяжёлые транзакции ограничены общим бюджетом шага.
+            found = await asyncio.gather(*(self._signatures(a, POLL_SIGNATURE_LIMIT, until=self.st["wallets"][a]["cursor"])
                                            for a in order), return_exceptions=True)
             throttled = 0
             # 2) разбор — по очереди, чтобы позиции и лимиты не перепутались
@@ -638,6 +681,18 @@ class CopyTrader:
                     throttled += "подождать" in str(e) or "429" in str(e)
                     self.last_error = f"кошелёк {short(addr)}: {e}"
                     log.info("Копитрейдинг %s: %s", addr, e)
+            # 3) разгребаем старые очереди остальных кошельков в том же бюджете, не дожидаясь их следующего круга.
+            if self._tx_budget > 0:
+                pending = [a for a in self.active() if a not in order and self.st["wallets"][a].get("pending_sigs")]
+                pending.sort(key=lambda a: (self.st["wallets"][a]["pending_sigs"][0].get("blockTime") or 0, a))
+                for addr in pending:
+                    if self._tx_budget <= 0:
+                        break
+                    try:
+                        await self._poll(addr, now, sol, events, [], update_checked=False)
+                    except Exception as e:
+                        self.last_error = f"очередь кошелька {short(addr)}: {e}"
+                        log.info("Очередь копитрейдинга %s: %s", addr, e)
             # узел душит запросы — реже ходим, всё в порядке — возвращаемся к быстрому шагу
             self.step_sec = min(MAX_STEP_SEC, self.step_sec * 2) if throttled else STEP_SEC
             try:
@@ -647,26 +702,48 @@ class CopyTrader:
             self._sleepers(now, events)
             return events
 
-    async def _poll(self, addr: str, now: float, sol_usd: float, events: list[dict], sigs: list | None = None) -> None:
+    async def _poll(self, addr: str, now: float, sol_usd: float, events: list[dict], sigs: list | None = None,
+                   update_checked: bool = True) -> None:
         w = self.st["wallets"][addr]
         if sigs is None:
-            sigs = await self._signatures(addr, 15, until=w["cursor"])
-        w["checked"] = now
+            sigs = await self._signatures(addr, POLL_SIGNATURE_LIMIT, until=w["cursor"])
+        if update_checked:
+            w["checked"] = now
         first_time = not w.get("primed")
         if first_time:
             w["primed"] = True
             self.changes += 1
-        if not sigs:
+        if sigs:
+            w["cursor"] = sigs[0]["signature"]
+            self.changes += 1
+            if first_time:  # старые сделки не копируем: начинаем с этой сигнатуры
+                return
+            pending = w.setdefault("pending_sigs", [])
+            known = {x.get("signature") for x in pending}
+            # RPC отдаёт новые подписи первыми; очередь хранит их в хронологическом порядке.
+            for item in reversed(sigs):
+                signature = item.get("signature")
+                if item.get("err") is None and signature and signature not in known:
+                    pending.append({"signature": signature, "blockTime": item.get("blockTime")})
+                    known.add(signature)
+            if len(pending) > PENDING_KEEP:
+                dropped = len(pending) - PENDING_KEEP
+                del pending[:dropped]
+                self.st["stats"]["pending_dropped"] = self.st["stats"].get("pending_dropped", 0) + dropped
+        elif first_time:
             return
-        w["cursor"] = sigs[0]["signature"]
-        self.changes += 1
-        if first_time:  # старые сделки не копируем: начинаем с этого момента
-            return
-        for s in [s for s in sigs if s.get("err") is None][:NEW_TX_PER_WALLET][::-1]:
-            sw = parse_swap(await self._tx(s["signature"]), addr)
+
+        pending = w.setdefault("pending_sigs", [])
+        take = min(NEW_TX_PER_WALLET, max(0, self._tx_budget))
+        for _ in range(min(take, len(pending))):
+            item = pending[0]
+            tx = await self._tx(item["signature"])
+            sw = parse_swap(tx, addr)
             if sw:
                 w["last_trade"] = sw["ts"] or now
                 await self._on_swap(addr, w, sw, now, sol_usd, events)
+            pending.pop(0)
+            self._tx_budget = max(0, self._tx_budget - 1)
 
     async def _on_swap(self, addr: str, w: dict, sw: dict, now: float, sol_usd: float, events: list[dict]) -> None:
         key = f"{addr}|{sw['mint']}"
@@ -836,7 +913,7 @@ class CopyTrader:
         """Ранние покупатели выросших токенов → кандидаты → анализ истории → в отслеживание.
         Возвращает строки-отчёт для человека."""
         now = time.time() if now is None else now
-        every = DISCOVER_FAST_SEC if len(self.active()) < DISCOVER_FEW else DISCOVER_EVERY_SEC
+        every = DISCOVER_FAST_SEC if self.auto_active_count() < DISCOVER_FEW else DISCOVER_EVERY_SEC
         from . import traffic
         if not force and (now - self.st["discovered_at"] < every * traffic.factor()
                           or not traffic.allow("copy_discover")):
@@ -881,7 +958,7 @@ class CopyTrader:
             if addr in self.st["wallets"] or addr in self.st["graveyard"]:
                 continue
             c = cands[addr]
-            if len(self.active()) >= MAX_ACTIVE and self._weakest() is None:
+            if self.auto_active_count() >= MAX_ACTIVE and self._weakest() is None:
                 break  # мест нет и вытеснить некого — всех текущих проверяем копиями
             tried += 1
             try:
@@ -896,7 +973,7 @@ class CopyTrader:
                 self.st["graveyard"] = (self.st["graveyard"] + [addr])[-300:]
                 report.append(f"{short(addr)}: {grade_text(hist['grade'])} — не беру")
                 continue
-            if len(self.active()) >= MAX_ACTIVE:
+            if self.auto_active_count() >= MAX_ACTIVE:
                 weak = self._weakest() if hist and hist.get("hot") else None
                 if weak is None:  # место освобождаем только ради 🔥 кошелька с большим плюсом
                     cands[addr] = c

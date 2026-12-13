@@ -1,0 +1,806 @@
+{
+  "version": 1,
+  "source": "dev's wallets.txt",
+  "wallets": [
+    {
+      "address": "349K8FQpcnZgMtQBHgkyE897ryX23tudobKKG5ApK84C",
+      "name": "SMILEY DEV"
+    },
+    {
+      "address": "A257pvy8sJoXKAsLY7oP1ZBCkk94dTRPQfKEh1XrQoen",
+      "name": "STILLXTRADE DEV"
+    },
+    {
+      "address": "3AGPvBE6ErX9tQ7ciyRfmPbfjmxcoYWKoX899N8iNXrr",
+      "name": "Хороший 2 DEV"
+    },
+    {
+      "address": "7ie2MRtyuqAsQEmhgYBmp1e2PgVFMuG6f9igwffpPaP1",
+      "name": "maskat"
+    },
+    {
+      "address": "9q7KQpMEeNJ2H7G3ovD63MSZbmcAaszCdgTQNbTMZGAY",
+      "name": "maskat 2"
+    },
+    {
+      "address": "6EZ2oW87e1qnUGX8UMsTMU5HiM1SM8jFGxY3EywnShZc",
+      "name": "333"
+    },
+    {
+      "address": "5KTX7LZyoewhQ2keNCNQ6qQCXW9uermzr8r5K6uss4PY",
+      "name": "THOMASON DEV"
+    },
+    {
+      "address": "2JptG7VJTuohCNrEE2iVT43UtjTNqRTVMsgNs8xeotbC",
+      "name": "KRIPTOHAKO DEV"
+    },
+    {
+      "address": "DnM1qFD9Xs2HrauFyqPhfty2T8Fpmk5t28QFCAD2pvKK",
+      "name": "LEE DEV"
+    },
+    {
+      "address": "AMRsSeU5JpqwQWJGNLMpZzRCZSFEwYQYbMnms3dD4311",
+      "name": "BOBONSOL DEV"
+    },
+    {
+      "address": "3FiWnNDTZrKPbjPeMiTe2r5m5zygxSu57ePck5LUQp7d",
+      "name": "NORMIE DEV"
+    },
+    {
+      "address": "BxtjR7A2hVYFGuVvhKy721E1MAZFy5pZ51JBx94W8m3w",
+      "name": "МИГРА ДЕВ"
+    },
+    {
+      "address": "G6fUXjMKPJzCY1rveAE6Qm7wy5U3vZgKDJmN1VPAdiZC",
+      "name": "clukz"
+    },
+    {
+      "address": "ERisgr8p7NPWWv81py1hPYTagkYNCGKFZVt8JkwXzccT",
+      "name": "КРУТОЙ DEV"
+    },
+    {
+      "address": "FnZm9gzc9RzXs53KyzH4mUjKDkuuMVjCcZD9VvRNQtZg",
+      "name": "CORP DEV"
+    },
+    {
+      "address": "AoGefnxF5CbZvbd2cvxv4Ex1E5j86dqEjehazRuMcMFe",
+      "name": "PumpFun711"
+    },
+    {
+      "address": "BmkbjqYEzWpe8nTXM81zzNeK2n8MkpXNGYjeYCNGEYZY",
+      "name": "КУП ДЕВ"
+    },
+    {
+      "address": "5wnAGskzhKC9WLJAhckR3gaWWPh89RxcBaMbijvuQqw2",
+      "name": "SDN DEV"
+    },
+    {
+      "address": "e6u3JT5LfBNtabhdtwxE5G8qUoXmiDE4aZMU7k8oETw",
+      "name": "СЕРЕГА 3"
+    },
+    {
+      "address": "DYmsQudNqJyyDvq86XmzAvrU9T7xwfQEwh6gPQw9TPNF",
+      "name": "Exit dev"
+    },
+    {
+      "address": "3ccPtrCDXaDSPwMjUZ8M93f9jo66K6anYm48PDXPCSLL",
+      "name": "ALTLTAQ DEV"
+    },
+    {
+      "address": "4gZZg1vvu8WaQALNMSBGbEhsK6wiNt54AjFfsJMP5kKM",
+      "name": "PLUXURY"
+    },
+    {
+      "address": "CkiUagPQeSdAZicJQmxsvQBx4cTXnV57JTC5ohBwSCkp",
+      "name": "PLUXURY 2"
+    },
+    {
+      "address": "HoKiWhcU3YBN9f5Uxj1bBLkcWkw5iDEQbPiiU6EnYCwQ",
+      "name": "DECEASECOLD DEV"
+    },
+    {
+      "address": "EmShsAwankSijGMnWpgpic4VETaSVDpY4JbsB8K4oNiN",
+      "name": "1"
+    },
+    {
+      "address": "912kspVUFKRxTBAVRjZ2ikbiVHj6ahgewkHQqViehJf",
+      "name": "HAANREZ DEV"
+    },
+    {
+      "address": "A1jmc6mZGgCEJSSyj2BULXgYTHvAEShZERSiDQmnkufX",
+      "name": "0xSavior DEV"
+    },
+    {
+      "address": "H9TMtTxBL84rqpX8uqC3TpTgM9BmE3bJDPzStFk8U1Th",
+      "name": "123"
+    },
+    {
+      "address": "GoLUopMgeZrKNAAkGvGaqkdagAmKbadJfRGNjVMrPsY9",
+      "name": "СЕРЕГА 2"
+    },
+    {
+      "address": "4QwJ4AXMtSjnCwgM9kiDpsGtXmjEd3hAVRkDg3o3bDQs",
+      "name": "MEMO DEV"
+    },
+    {
+      "address": "Dzp1SrZ474xwGp6ZEP6cNKo39u9zeXe1YAuTkyZyv3t4",
+      "name": "DARK MEOUL DEV"
+    },
+    {
+      "address": "79iC1835GFEruVVoh1tp6mcmAo3tVdR3V6TCs1BXBXWY",
+      "name": "COOKER SHIRO DEV"
+    },
+    {
+      "address": "DxQ1iNidsGap2kr14VdEzA8NheqXabfh6fRkvZQbnZVY",
+      "name": "SIZEYON DEV"
+    },
+    {
+      "address": "951wq3qDowjKHaycrNaiRB5WpovYVKXnqhnrcKPh46zt",
+      "name": "JRUS DEV"
+    },
+    {
+      "address": "ARM8eBW9m4pb5TqhoCqyUx628cBuDhWqte6dHnMk5UqM",
+      "name": "СЕРЕГА"
+    },
+    {
+      "address": "2tmieRUhkBEGoK14kN95U2xcC9ehjanPgAksoihrsf55",
+      "name": "ПАША ЗАЙЦЕВ"
+    },
+    {
+      "address": "FoRyqQ9uLh9RSQMcah14HWerpLzcZ3QXTXb76qQJr9nC",
+      "name": "SZN DEV"
+    },
+    {
+      "address": "96hq1rUo5qQk26NAP7wK6VtcnZXPKbkHpdVsdGwe3Cda",
+      "name": "GAMPSITO DEV"
+    },
+    {
+      "address": "7QACMuo5mJGq4fTFbSTmSyHadAKXXfSGhoDmSZpztrfU",
+      "name": "ASDFGH DEV"
+    },
+    {
+      "address": "FnW6MLyu5UX1G4fYcmmBrPy46foBi6vm4GTWNZQkxUrF",
+      "name": "TRENCHREYA DEV"
+    },
+    {
+      "address": "B32QbbdDAyhvUQzjcaM5j6ZVKwjCxAwGH5Xgvb9SJqnC",
+      "name": "TobiasJochike DEV"
+    },
+    {
+      "address": "7eStM4BgV5e3AvE1DXHwvGh5M9PoRvExNAYS98LjeSym",
+      "name": "NEIL DEV"
+    },
+    {
+      "address": "D4zWzEUHVwtMYww17fYD9wp1YzVAh8B31ByWyHGCinVZ",
+      "name": "LOREGUY DEV"
+    },
+    {
+      "address": "8JzX7AzxZJssbTcKBDcZWHfUAqsboD4qAYbsxjGTbySt",
+      "name": "КРИПТО МОЛОДОЙ"
+    },
+    {
+      "address": "9hD5wsPWy7xzU8aVxToZsgiAVvjhHgf4A6AmA1Cjn49o",
+      "name": "КИТ ГЕК"
+    },
+    {
+      "address": "2fg5QD1eD7rzNNCsvnhmXFm5hqNgwTTG8p7kQ6f3rx6f",
+      "name": "Cupsey"
+    },
+    {
+      "address": "HugksxcSGZnhfTuLuwnP38E94FX3HjWZfiNjiXSdx6Yh",
+      "name": "СНАЙПЕР"
+    },
+    {
+      "address": "BCVv7AnnbJSiGeDegw5Tjf3QcuGfBaGchrnvbCJdWqne",
+      "name": "КРИПТО МОЛОДОЙ"
+    },
+    {
+      "address": "BQVz7fQ1WsQmSTMY3umdPEPPTm1sdcBcX9sP7o6kPRmB",
+      "name": "Limfork"
+    },
+    {
+      "address": "3wjyaSegfV7SZzjv9Ut1p6AcY5ZdoZjmu6i6QPCVvnmz",
+      "name": "DONUT"
+    },
+    {
+      "address": "7uL2HzdDAuzgTR2WTSnhd3JwCbXZqYUzNDwaT2AJWpQu",
+      "name": "Я"
+    },
+    {
+      "address": "qNGhUruCGJpXJdsnV74USHErcbm3CrXRsnP8D6Z34Hh",
+      "name": "100xDan"
+    },
+    {
+      "address": "5B79fMkcFeRTiwm7ehsZsFiKsC7m7n1Bgv9yLxPp9q2X",
+      "name": "benzo"
+    },
+    {
+      "address": "HTM87R4mgjDdiF6Yfn8duK9vbDmZxiPCTRbGvm7eCAJY",
+      "name": "absol"
+    },
+    {
+      "address": "2m8Mc2ngJCmpbEEoYhwT9U929z6C4CPKLatWnR775u9a",
+      "name": "boogie"
+    },
+    {
+      "address": "3BLjRcxWGtR7WRshJ3hL25U3RjWr5Ud98wMcczQqk4Ei",
+      "name": "Sebastian"
+    },
+    {
+      "address": "3pZ59YENxDAcjaKa3sahZJBcgER4rGYi4v6BpPurmsGj",
+      "name": "Kadenox"
+    },
+    {
+      "address": "4BdKaxN8G6ka4GYtQQWk4G4dZRUTX2vQH9GcXdBREFUk",
+      "name": "Jijo"
+    },
+    {
+      "address": "4hSXPtxZgXFpo6Vxq9yqxNjcBoqWN3VoaPJWonUtupzD",
+      "name": "EURIS"
+    },
+    {
+      "address": "4XMPyWFsYdNcCN4FG8geyytyTeUNacn4QundBzMqbGGT",
+      "name": "Stxtics"
+    },
+    {
+      "address": "525LueqAyZJueCoiisfWy6nyh4MTvmF4X9jSqi6efXJT",
+      "name": "Joji"
+    },
+    {
+      "address": "73LnJ7G9ffBDjEBGgJDdgvLUhD5APLonKrNiHsKDCw5B",
+      "name": "wadles"
+    },
+    {
+      "address": "8yJFWmVTQq69p6VJxGwpzW7ii7c5J9GRAtHCNMMQPydj",
+      "name": "lexapro"
+    },
+    {
+      "address": "9yYya3F5EJoLnBNKW6z4bZvyQytMXzDcpU5D6yYr4jqL",
+      "name": "Loopierr"
+    },
+    {
+      "address": "9ZzjXiwkGRDBwVHJitfx8AmnN2YUbnqW6M1tH38juEeJ",
+      "name": "great wallet"
+    },
+    {
+      "address": "BCagckXeMChUKrHEd6fKFA1uiWDtcmCXMsqaheLiUPJd",
+      "name": "dv"
+    },
+    {
+      "address": "BTf4A2exGK9BCVDNzy65b9dUzXgMqB4weVkvTMFQsadd",
+      "name": "Kev"
+    },
+    {
+      "address": "BtMBMPkoNbnLF9Xn552guQq528KKXcsNBNNBre3oaQtr",
+      "name": "@ihateoop"
+    },
+    {
+      "address": "CNudZYFgpbT26fidsiNrWfHeGTBMMeVWqruZXsEkcUPc",
+      "name": "Gake 2"
+    },
+    {
+      "address": "D37KwuoeLJJqVkD9EPaLD4zfwAZdp7WnH6BoJ5BPJ8rb",
+      "name": "gake5"
+    },
+    {
+      "address": "Di75xbVUg3u1qcmZci3NcZ8rjFMj7tsnYEoFdEMjS4ow",
+      "name": "K'O"
+    },
+    {
+      "address": "DNfuF1L62WWyW3pNakVkyGGFzVVhj4Yr52jSmdTyeBHm",
+      "name": "GAKE"
+    },
+    {
+      "address": "EwTNPYTuwxMzrvL19nzBsSLXdAoEmVBKkisN87csKgtt",
+      "name": "gake3"
+    },
+    {
+      "address": "G3g1CKqKWSVEVURZDNMazDBv7YAhMNTjhJBVRTiKZygk",
+      "name": "Insyder Crypto"
+    },
+    {
+      "address": "G5nxEXuFMfV74DSnsrSatqCW32F34XUnBeq3PfDS7w5E",
+      "name": "profit"
+    },
+    {
+      "address": "Gwv9NGzyQvUPYk7A5mhDXHVL88P39Eoz9omQ1SVgguMv",
+      "name": "gake7"
+    },
+    {
+      "address": "JDd3hy3gQn2V982mi1zqhNqUw1GfV2UL6g76STojCJPN",
+      "name": "West"
+    },
+    {
+      "address": "RFSqPtn1JfavGiUD4HJsZyYXvZsycxf31hnYfbyG6iB",
+      "name": "alvin/patty"
+    },
+    {
+      "address": "suqh5sHtr8HyJ7q8scBimULPkPpA557prMG47xCHQfK",
+      "name": "CUPSEY NEW"
+    },
+    {
+      "address": "UxuuMeyX2pZPHmGZ2w3Q8MysvExCAquMtvEfqp2etvm",
+      "name": "Pandora"
+    },
+    {
+      "address": "GJA1HEbxGnqBhBifH9uQauzXSB53to5rhDrzmKxhSU65",
+      "name": "Latuche"
+    },
+    {
+      "address": "8MaVa9kdt3NW4Q5HyNAm1X5LbR8PQRVDc1W8NMVK88D5",
+      "name": "DAUMEN"
+    },
+    {
+      "address": "BXNiM7pqt9Ld3b2Hc8iT3mA5bSwoe9CRrtkSUs15SLWN",
+      "name": "absol 2"
+    },
+    {
+      "address": "CyaE1VxvBrahnPWkqm5VsdCvyS2QmNht2UFrKJHga54o",
+      "name": "Cented"
+    },
+    {
+      "address": "5V9zsFPtN2nxoA53Xm6FKbx797NBnBZFxMdr84H1QXNL",
+      "name": "ЛЕВАН"
+    },
+    {
+      "address": "HwgvXmDVLPxy8Nk4doi1ysXt8SFZif2AdB3hzsfsySLR",
+      "name": "КЕНТ ЛЕВАНА"
+    },
+    {
+      "address": "5WJqPRVD8epE1rr6y4Fj1ndtBpsiYVbTouLQMbAtQpTd",
+      "name": "КЕНТ ЛЕВАНА 2"
+    },
+    {
+      "address": "CvNiezB8hofusHCKqu8irJ6t2FKY7VjzpSckofMzk5mB",
+      "name": "Dali"
+    },
+    {
+      "address": "HojxDfWi729BCp76edmvBVoGoCsx5U3payJ56n1LdnTk",
+      "name": "КРИПТО МОЛОДОЙ"
+    },
+    {
+      "address": "5pak98tekBYRu9oguVi2N8pJo5rKzcBMMb8eidVtDPX9",
+      "name": "БАНАН АГЕНТ"
+    },
+    {
+      "address": "6KR7SorsUQtNH6CB6JpAnWCAKeTysa95iyXeWihdNeGT",
+      "name": "КОРЕЕЦ"
+    },
+    {
+      "address": "9QbcuwBLEDXKgJLx6rJKMnYfeXmTovBPzUmkAu9s4a19",
+      "name": "КОРЕЕЦ 2"
+    },
+    {
+      "address": "bwamJzztZsepfkteWRChggmXuiiCQvpLqPietdNfSXa",
+      "name": "ДЕВ БВАМ"
+    },
+    {
+      "address": "SsxHXKCfUBuxhtUXtMaYgzUWXjKnvoQBZ7sLAjXVigi",
+      "name": "ibra"
+    },
+    {
+      "address": "46zGJ2ATgfXdiUXGJE3qZrWs9jerrmvgAodAKY79haGU",
+      "name": "мигра"
+    },
+    {
+      "address": "36A6mEN5rYJdVTb6fMqVvG6ez8g2mTYdr1omWcQ1kDKG",
+      "name": "меллстрой"
+    },
+    {
+      "address": "PMJA8UQDyWTFw2Smhyp9jGA6aTaP7jKHR7BPudrgyYN",
+      "name": "Chester"
+    },
+    {
+      "address": "Ap7MuYHsrEzhRpfRqUeZJgRojJ3ML17abKPFzfRq9BVz",
+      "name": "СЕРЁГА"
+    },
+    {
+      "address": "GdRSPexhxbQz5H2zFQrNN2BAZUqEjAULBigTPvQ6oDMP",
+      "name": "ноир"
+    },
+    {
+      "address": "2E7DQDjtGWSrH2CCotUFqQmGpw6KDHhyoo4tZE419xpT",
+      "name": "ВАНЕК И ОЛЕГ"
+    },
+    {
+      "address": "B4FFrXqfttGe4voHP39gGxducrnchVKVNCkt6rgDBg5b",
+      "name": "СЕРЕГА 2"
+    },
+    {
+      "address": "Hqu85svBmrKDaPyFgwKFXzz1XbfCQZeR5sWMaXbFcVEa",
+      "name": "jijjo 2"
+    },
+    {
+      "address": "7LQ4vhWzLwFf7kVCgrGvEY9KopFiGVgpV88Y4USqCaB2",
+      "name": "КРИПТО МОЛОДОЙ"
+    },
+    {
+      "address": "5DDEaV8fD1d5Ygn7P2Naq1WzWJAULa5TX2GBJxicZM9g",
+      "name": "ACDEMY100 DEV"
+    },
+    {
+      "address": "4Pu8QAnKnQjSKdEakKgz9ffVh9Ww9CmCZmjJTVBzdycZ",
+      "name": "KUANTKID DEV"
+    },
+    {
+      "address": "2razD78wfSZQW6FmXMe4AAb2mCkorVWJvN6Jh22U3tJc",
+      "name": "откуп дип"
+    },
+    {
+      "address": "9ChWUUbP2NgvmzCS419FAhV6XiUG7ggU6U5QtS32bH9q",
+      "name": "good dev дип"
+    },
+    {
+      "address": "H6zpaY14WgkEmB3MJTvC7Wb5PQJkBVLd4KwLD2ktVgop",
+      "name": "АЮШ ДЕВ"
+    },
+    {
+      "address": "4Me1S3X1Uq21YGuo4TZE1ZbZwfrKUTmU2VAAoxzENPsT",
+      "name": "VAMPSOL DEV"
+    },
+    {
+      "address": "5Gbbfx1LVvqTJFPQKkwEQwPEJM2NfghPWaYY9KtXrswg",
+      "name": "СЕРЕГА"
+    },
+    {
+      "address": "3yKebvkagP4iokHryqnE5KnTQUSqdExvS3iFkGPXykLP",
+      "name": "ZANKYSOL DEV"
+    },
+    {
+      "address": "JDuLDNR8sVKhrqDeWfFN9VRYmuNWmbxZa9mBUvxa4Rzx",
+      "name": "MARSMAN DEV"
+    },
+    {
+      "address": "GFqavXaBNPveeXyxygPGjhHAPbgXL28pr4gWdR2v7ySZ",
+      "name": "MILKY100X DEV"
+    },
+    {
+      "address": "BdJsgSW2ko59PoCiagnYUbQg6yPj3ajZfta2FDQiHk5o",
+      "name": "ROGERDEGENS DEV"
+    },
+    {
+      "address": "4HXb7ivgvjbHC3TBesmmD9LovH8tmTv9DZsq12GMvEpU",
+      "name": "PETALSOL DEV"
+    },
+    {
+      "address": "FaBGrHWjcJ8vKnbgUtsdpZjvF7YAAajtQTWmmEHiKtQr",
+      "name": "NILBURT DEV"
+    },
+    {
+      "address": "65BvjGcbAz9fCtj3tTGNDXc3RPBA6eHFX4ywz5jBK4N9",
+      "name": "RAGHAV DEV"
+    },
+    {
+      "address": "9MsrGFJqAD1JmQCfTR86XfLMsLFKFGTsUQFCLRoykZZf",
+      "name": "DEVILANTE DEV"
+    },
+    {
+      "address": "29yFzeBZgxf5zqrAkKXwgZtQehRf4pL8WbV2nRJikbw8",
+      "name": "DOLLA DEV"
+    },
+    {
+      "address": "6ujZxnphRxTqveaQtLAQHFoWz16xhLWZbTijcgZN4fRp",
+      "name": "BOLTRICK DEV"
+    },
+    {
+      "address": "78N177fzNJpp8pG49xDv1efYcTMSzo9tPTKEA9mAVkh2",
+      "name": "SHEEPSOL DEV"
+    },
+    {
+      "address": "4fZFcK8ms3bFMpo1ACzEUz8bH741fQW4zhAMGd5yZMHu",
+      "name": "RILSIO DEV"
+    },
+    {
+      "address": "BEhQjHNtAyXZke96rEcHTbqbVnepwqNadWkU5SZPibGE",
+      "name": "BORDERONCHAIN DEV"
+    },
+    {
+      "address": "69aiAKU3uJMxMLRkUEGFNt6nQ43PiVimE4ZbErJ7VSM1",
+      "name": "ASDFGH DEV"
+    },
+    {
+      "address": "DPNPVvoGdwNBY849ryx2JZzakWuWbDTfSUYr8aNfKLwA",
+      "name": "ABRAWLERJ DEV"
+    },
+    {
+      "address": "FiwwHe2obYsFoxprUXRWdAgHxMfKwK7ca9YB3g8bmX13",
+      "name": "KIRO DEV"
+    },
+    {
+      "address": "6VNq3c45u4mTawbaYbQNzqY6Z1A8EBuHtjufHF4HUEUj",
+      "name": "YNMONTY DEV"
+    },
+    {
+      "address": "3JwkJxvbC7hXHpRHEWLcGYQShCgCfAV7noxyhYdwb9vy",
+      "name": "ROBTM DEV"
+    },
+    {
+      "address": "7ufmve7ZSFCzuNcKRunYrGtyb2Ka1MXzkWwf7jZhVsmL",
+      "name": "GENERATIONAL DEV"
+    },
+    {
+      "address": "Aqje5DsN4u2PHmQxGF9PKfpsDGwQRCBhWeLKHCFhSMXk",
+      "name": "THEALEXMORGAN DEV"
+    },
+    {
+      "address": "8d8AtXbAVwP4qwFQxJLkZcT4BgfkuPUKiafCCiScWGf",
+      "name": "POKE DEV"
+    },
+    {
+      "address": "GpTXmkdvrTajqkzX1fBmC4BUjSboF9dHgfnqPqj8WAc4",
+      "name": "Quant DEV"
+    },
+    {
+      "address": "5r1Q8ehbFi4SaF8XLjcNMCdJCEov95wttcmjgk3ncXTr",
+      "name": "DAVID DEV"
+    },
+    {
+      "address": "2bBRwhGoL4fRZk6g8NnhBZywsF8PdLJnBRfWDCEMogD2",
+      "name": "ZZZZ DEV"
+    },
+    {
+      "address": "EYfdt8cNFyyTEJKp18dcoVbgUHDnM1SK3bT2uKj9XXHc",
+      "name": "PENGUIN KING DEV"
+    },
+    {
+      "address": "G4krkerMkeYw7ffTUgdf7qXEXnuMGHpWUESBQpYqvtwU",
+      "name": "VISIONARY DEV"
+    },
+    {
+      "address": "FYppjNLMbq4ruUnoLL9HS4xEE9fhRWLdNTRZgUCxbdjW",
+      "name": "POTPVPER DEV"
+    },
+    {
+      "address": "D8n8Dy6DWC9691mR4NroSA9TdxXBxDV6Rr639RapanS4",
+      "name": "FADEDENTRY DEV"
+    },
+    {
+      "address": "6DjUJBBgkp3mp1d6D8b8bwgmkEnmoP5Yx8DpQQHaFkVD",
+      "name": "CYBORG DEV"
+    },
+    {
+      "address": "AbVkRUfynaEo6PMWyBCihRcirKbu3GkiyEoH5vny8aT9",
+      "name": "ROGER DEGENS DEV"
+    },
+    {
+      "address": "4euyaqBe45J5dniAcNARERUo7B1wG96riG21sEpNndfU",
+      "name": "VIBEZ DEV"
+    },
+    {
+      "address": "8tMu9Sd4NcW9byW6YEFyN3ihfam8vkKXwgXGCsK5B2Lg",
+      "name": "TICA DEV"
+    },
+    {
+      "address": "7hmGyLvVgjiZf2uMRAMWwvATKfgswtxF1SUYWhaT3sE2",
+      "name": "FLIKERO DEV"
+    },
+    {
+      "address": "gVDXhoGbePACvSqN7CZBtQXFW9eyJwsgudPEwSydAkx",
+      "name": "ESOTEIRPEG DEV"
+    },
+    {
+      "address": "CaXgRAshiXivLuUgt6bS7HEeaU1nhar3uSaT1F4T5Hco",
+      "name": "URFRA DEV"
+    },
+    {
+      "address": "Dvq87SXmye3tB7qnCoJzBcfcb1WrbBMWQPfSjgRaAvbC",
+      "name": "дип дев"
+    },
+    {
+      "address": "5vM3eUw1YvDwpYgTCcPQibfBmpsw65UY2ZPeK4f2uHJH",
+      "name": "LIMBOZY DEV"
+    },
+    {
+      "address": "5SW7p56x22LKj8gYcE8DVVd1S59UJUGR9jKq2PFdKiKg",
+      "name": "COOLDEV"
+    },
+    {
+      "address": "FM1YCKED2KaqB8Uat8aB1nsffR1vezr7s6FAEieXJgke",
+      "name": "HONEST DEV"
+    },
+    {
+      "address": "4Ku2W1ZapnRZWhp3rBP9Rf5JehTm6pSfwkSsBhYrCkij",
+      "name": "ХОРОШИЙ DEV"
+    },
+    {
+      "address": "FvPBCc7gWjCrK1fU2jXjmiCMkBefHuLn3csZ4VgC5V7g",
+      "name": "LONGKAI DEV"
+    },
+    {
+      "address": "H6hPTUg73GDscH4Q9NAviJrUtMwUXE6PzZat2xWDszrJ",
+      "name": "HEISHIMMY DEV"
+    },
+    {
+      "address": "BiCQ7k6afuhQ9qjta32pxwaEWTTKYnF7unBVL3wg8aB8",
+      "name": "Nikolai DEV"
+    },
+    {
+      "address": "4LXAFVZUUTdcqLCmgHq2NZmgLB2arRxp9wuYVa6rnx5C",
+      "name": "DEV SELL FABLE"
+    },
+    {
+      "address": "9BjcGY9ZfMvS13ozDRMwCaR2toE71hiLBXXvqBcGmeiU",
+      "name": "DAVINCI DEV"
+    },
+    {
+      "address": "HDSWjRcHxCxHePYqA3XPqxc8deL6jF8dgDeS6T9TZpZB",
+      "name": "YEAKNOYA DEV"
+    },
+    {
+      "address": "98bbfV2NU9NjPBr5xeUnsY4VJyLne47GBZsK8TzjyCG5",
+      "name": "ВАНЕК"
+    },
+    {
+      "address": "5CzRjWkxxsLYTVFCLdFmJuCdxKrFni7GCQXM6h81v7bi",
+      "name": "Я"
+    },
+    {
+      "address": "HPRBXaMARD4wCijg3H9NDSH8JTVFwk3fe4PVes1Gemn8",
+      "name": "TICA 2 DEV"
+    },
+    {
+      "address": "AmNMqM5VbPwtG14gLBdtrqZpQrhSzavLkQPufS8CQ7LB",
+      "name": "ABETHE DEV"
+    },
+    {
+      "address": "HF2EGxkKXRhdR93ZN5fY925PpecZDwRfKwhag6mvFMLW",
+      "name": "ординари фела"
+    },
+    {
+      "address": "75GMVrr2xfgAeybuNg1VMHqFE3GTFJLzEHo6xC4MwUzF",
+      "name": "VIBOR DEV"
+    },
+    {
+      "address": "ourwcCwFDjpTYHgNPh1b8ZKLRcE1vqHmjALf1F7CZUN",
+      "name": "DECEASEDCOL DEV"
+    },
+    {
+      "address": "DfVJPcKxX1RXGf9szMQt9MNSyULCmjJoxidSWAd66SHx",
+      "name": "ХоршийDS DEV"
+    },
+    {
+      "address": "AdNevuDE9pKLwK92TC6KGWgziZK4C55of5a8i9VxygxK",
+      "name": "BANFSOL DEV"
+    },
+    {
+      "address": "GKVhR9BuJUTDkV6KC2i6QGujJ1PZjVn9KR66fsi1jwBp",
+      "name": "Хороший DEV"
+    },
+    {
+      "address": "DJGm2u3ZRJJaaobyPPDQB9dvpaKTutUo5y4CdxoywRBJ",
+      "name": "VAMPSOL DEV"
+    },
+    {
+      "address": "2PSasNHg8JMsksdNzdQUAU6GpBSJRfBNySo36LEKMJXb",
+      "name": "IDRAWSOL DEV"
+    },
+    {
+      "address": "AQdBYZNy3BZ1vouGUjA1w9Ay7aq7kH5UQSuh4LQWKotY",
+      "name": "ARMOSKI DEV"
+    },
+    {
+      "address": "4vw54BmAogeRV3vPKWyFet5yf8DTLcREzdSzx4rw9Ud9",
+      "name": "DECU"
+    },
+    {
+      "address": "7moqFjvm2MwAiMtCZoqYoTAPzRBxxMRT2ddyHThQuWjr",
+      "name": "LEBOM DEV"
+    },
+    {
+      "address": "922VvmmYDHV9KMTJJ71Y5Yd3Vn7cfJuFasLNSsZPygrG",
+      "name": "Zuki"
+    },
+    {
+      "address": "gMTSnmg5VG2JKpcis7Yf8SwWUEXaBgg62QUk25Tq9aA",
+      "name": "KUANTKID 2 DEV"
+    },
+    {
+      "address": "F5tKFuiBmnsEtcLBkJAfZGRRJMcPRvJTQCX7ngbDKjB4",
+      "name": "SZN 2 DEV"
+    },
+    {
+      "address": "73cKPD4JSwWExruwFU5LWiHwdLPt72TTScDELiD8bqwn",
+      "name": "CODSLAYER DEV"
+    },
+    {
+      "address": "7zH6nQN4C8G1sH7LH1sz8ZKhTPmiA5wTbYcWkikUSKw",
+      "name": "PIKALOSI DEV"
+    },
+    {
+      "address": "6MAmqJ7aGtTReML2DezAzmRckQyFoGfKKf6gWVak7P2d",
+      "name": "BLACKARDINAL DEV"
+    },
+    {
+      "address": "F5XvCe4233m6mHRbkkq2ZsFvqrPAnRrDBExeQy2fwagQ",
+      "name": "DV DEV"
+    },
+    {
+      "address": "ALJ4P5QNyHeLEjpKGmA1eUfJHSEGQMjY8HLnDkSgjczb",
+      "name": "JESSE DEV"
+    },
+    {
+      "address": "F5ExBJxM7zJhowwSBYGMTQVesxWvNzsPJhJTuXxLHiyZ",
+      "name": "ROJER DEGENS DEV"
+    },
+    {
+      "address": "9LUgfzet43ZdwdAzbvV5msQjGzx9g6sqvtgLaQyQAEog",
+      "name": "WRIZY"
+    },
+    {
+      "address": "4LwXSBP9X5Ea46B372C7uXSHwwC46ps91jeDdGhEbvsA",
+      "name": "КОШ ДЕВ ТЕСТ"
+    },
+    {
+      "address": "831yhv67QpKqLBJjbmw2xoDUeeFHGUx8RnuRj9imeoEs",
+      "name": "TREY"
+    },
+    {
+      "address": "8jNmckRveJyd4oXMdNrXXvQJRrrBRtYX414UrLcaK3BJ",
+      "name": "TREY"
+    },
+    {
+      "address": "9iaawVBEsFG35PSwd4PahwT8fYNQe9XYuRdWm872dUqY",
+      "name": "MEECHE DEV"
+    },
+    {
+      "address": "BWoZVgNjTg5uJG1aK7CWvtHUNraNuWZVY9GjTNFZmdYc",
+      "name": "AXTRADES DEV"
+    },
+    {
+      "address": "CiJSXoLCDJ2UHdRk4bTuXCESvrmjo27iD5NUQbMgiByg",
+      "name": "FENIXSOL DEV"
+    },
+    {
+      "address": "8y83ZUQH8gsbYa9qEyYF6Wdqw3so7L9ThsWREuCVXWTr",
+      "name": "HUXMOTIN DEV"
+    },
+    {
+      "address": "5ZuV8eqkvzYFVEKbLvGBdexL2tFv7E5BCd2HZpjqbdg",
+      "name": "DOJI DEV"
+    },
+    {
+      "address": "5YRgrP3mjGzrzirYYN5HAQH19cTYREYwGxW6XRJQUzij",
+      "name": "ЛОУ КАПА"
+    },
+    {
+      "address": "C2TFeiRyzzApUxvjrfaXF1RLfad2SfaHvSqGaEPmmxfv",
+      "name": "DEVILANTE DEV"
+    },
+    {
+      "address": "qHN8kMdhSnkVosh7s9mTCANJenzkRqbivscd6q23XUx",
+      "name": "SETSU DEV"
+    },
+    {
+      "address": "54Jzthjgj8ZcHfcVYgUUEub8UQMBkJg8QQRMcVLmA6xX",
+      "name": "ДИП"
+    },
+    {
+      "address": "8mnsJDikcq4gFQLQaP7GTiKpN6uw5oV3w2xUm3H4mvtc",
+      "name": "123"
+    },
+    {
+      "address": "2syzfo53Bt2yvTezwZMMwnAqdL3xss6ZKcjQDtYV94y2",
+      "name": "DSDSDS"
+    },
+    {
+      "address": "7Ua7QXx8QZGUgHyj5xKiUT9ecrmHhoPQxVNXnDPDQexe",
+      "name": "BATMAN DEV"
+    },
+    {
+      "address": "B8e3YXUHjJXLmbTsqk5eQP7jw9WA9HiiPndK8ygDnumD",
+      "name": "1lloak DEV"
+    },
+    {
+      "address": "G3Y91oLPS1JUsnMrjkqJkrN6jvsAwHkBMqW1oqXSmfq1",
+      "name": "CYBORG DEV"
+    },
+    {
+      "address": "9RG3YAuiQBDdG1esnzSXQ55o265to8nVriQhpwcbK6S2",
+      "name": "CAPYQUANT DEV"
+    },
+    {
+      "address": "GYmLzkV9qRDuKwihxttqxFnKmkcoqK3Qie7wK5HCfpcp",
+      "name": "ВАНЕК"
+    }
+  ]
+}

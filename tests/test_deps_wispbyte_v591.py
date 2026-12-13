@@ -23,10 +23,11 @@ def test_heavy_ffmpeg_not_in_main_requirements():
     assert any(p.startswith("imageio-ffmpeg") for p in _pkgs("requirements-video.txt"))
 
 
-def test_render_still_installs_video_extras():
+def test_render_free_tier_skips_optional_video_extras():
     cfg = yaml.safe_load((ROOT / "render.yaml").read_text(encoding="utf-8"))
     build = cfg["services"][0]["buildCommand"]
-    assert "-r requirements.txt" in build and "-r requirements-video.txt" in build
+    assert "-r requirements.txt" in build
+    assert "-r requirements-video.txt" not in build
 
 
 def test_wispbyte_hook_never_blocks_start(tmp_path):

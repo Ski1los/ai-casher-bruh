@@ -8,7 +8,9 @@ services:
     plan: free
     region: frankfurt
     branch: main
-    buildCommand: pip install -r requirements.txt -r requirements-video.txt
+    # На бесплатном Render не ставим imageio-ffmpeg (68 МБ загрузки/диска).
+    # Торговля не зависит от видео; Twitch использует лёгкие preview-кадры без ffmpeg.
+    buildCommand: pip install -r requirements.txt
     startCommand: python main.py
     healthCheckPath: /health
     autoDeployTrigger: commit

@@ -524,6 +524,18 @@ class ArbitrageBot:
                 self.copy.restore(json.loads(self.copy_file.read_text("utf-8")))
             except (ValueError, TypeError) as e:
                 log.warning("Не удалось прочитать %s: %s", self.copy_file, e)
+        # Axiom: импортируем 200 публичных адресов из статического watchlist без сетевых
+        # запросов при старте. Существующее состояние и ручные имена всегда имеют приоритет.
+        watchlist_file = DATA_DIR / "axioma_wallets.json"
+        if watchlist_file.exists():
+            try:
+                watchlist = json.loads(watchlist_file.read_text("utf-8"))
+                entries = watchlist.get("wallets", []) if isinstance(watchlist, dict) else watchlist
+                added = self.copy.seed_wallets(entries)
+                if added:
+                    log.info("Axiom: добавлено %d новых адресов наблюдения", added)
+            except (OSError, ValueError, TypeError) as e:
+                log.warning("Не удалось загрузить Axiom watchlist %s: %s", watchlist_file, e)
         # 💸 реальные сделки с мемкоинами: отдельный кошелёк бота из SOLANA_TRADER_KEY (bot/memetrade.py).
         # Состояние лежит внутри копитрейдинга (copy.st["real"]) — сохраняется и бэкапится вместе с ним.
         self.meme = MemeTrader(self.copy)
@@ -551,6 +563,8 @@ class ArbitrageBot:
         # состояние — в copy.st["news"]
         self.news = news.News(self)
         self.brain = market_brain.Brain(self)  # 🧠 общая картина рынка: режим, обвал → пауза покупок
+        self.trader.brain = self.brain  # все реальные покупки CEX проходят через общий фильтр свежести/режима рынка
+        self.meme.market_gate = self.trader.market_block_reason  # тот же фильтр защищает реальные покупки Solana
         # 🤖 торговля по новостям: новость → токен → проверки → сделка; демо, потом реал (bot/news_trade.py)
         self.newstrade = news_trade.NewsTrader(self)
         # 🎯 снайпер мемкоинов: новость/сигнал → токен → проверки риска → сделка за секунды (bot/sniper.py);

@@ -161,6 +161,72 @@ def test_test_mode_sends_nothing():
         run(trader.execute_plan(plan.id))  # одна кнопка = один ордер
 
 
+def test_live_buys_fail_closed_on_stale_or_dangerous_market_brain_but_sells_remain_allowed():
+    class FakeBrain:
+        fresh_value = False
+        coins = {}
+        reg = {"score": 0}
+        pause_value = None
+
+        def fresh(self, now=None):
+            return self.fresh_value
+
+        def pause(self, now=None):
+            return self.pause_value
+
+    trader, ex = make_trader()
+    trader.state.live = True
+    brain = FakeBrain()
+    trader.brain = brain
+
+    plan = run(trader.plan_market("a", "buy", "BTC", "5"))
+    with pytest.raises(TradeError, match="устарели"):
+        run(trader.execute_plan(plan.id))
+    assert ex.created == [] and plan.id in trader.pending
+
+    brain.fresh_value = True
+    brain.coins = {"BTC": {"chg_1h": -2.5, "funding_pct": 0.0}}
+    plan = run(trader.plan_market("a", "buy", "BTC", "5"))
+    with pytest.raises(TradeError, match="BTC -2.50%"):
+        run(trader.execute_plan(plan.id))
+    assert ex.created == []
+
+    brain.coins = {"BTC": {"chg_1h": 0.0, "funding_pct": 0.0}}
+    brain.pause_value = (time.time() + 60, "обвал рынка: BTC")
+    plan = run(trader.plan_market("a", "buy", "BTC", "5"))
+    with pytest.raises(TradeError, match="обвал рынка"):
+        run(trader.execute_plan(plan.id))
+    assert ex.created == []
+
+    # Выход из уже открытой позиции разрешён даже при устаревшем рынке.
+    brain.pause_value = None
+    plan = run(trader.plan_market("a", "buy", "BTC", "5"))
+    run(trader.execute_plan(plan.id))
+    brain.fresh_value = False
+    sell = run(trader.plan_market("a", "sell", "BTC", "all"))
+    rec = run(trader.execute_plan(sell.id))
+    assert rec.live and rec.kind == "sell"
+
+
+def test_live_triangle_is_blocked_by_stale_market_brain():
+    class FakeBrain:
+        def fresh(self, now=None):
+            return False
+
+        def pause(self, now=None):
+            return None
+
+        coins = {}
+        reg = {}
+
+    trader, ex = make_trader()
+    trader.state.live = True
+    trader.brain = FakeBrain()
+    res = run(trader.execute_triangle(triangle_opp(trader)))
+    assert not res.executed and res.code == "market" and "устарели" in res.reason
+    assert ex.created == []
+
+
 def test_live_market_buy_and_sell_with_terse_exchange():
     trader, ex = make_trader()
     ex.terse_orders = True  # как Bybit: create_order отдаёт только id, статус нужно запросить

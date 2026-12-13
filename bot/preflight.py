@@ -20,6 +20,7 @@ FUNDING_BAD = -0.05      # средний фандинг BTC/ETH ниже −0,0
 REGIME_BAD = -40         # режим рынка «мозга» ниже −40 из ±100 — только осторожно
 SMALL_USD = 50.0         # меньше $50 — ручной межбиржевой арбитраж убыточен из-за платы за вывод
 MIN_ORDER_USD = 5.0      # минимальный ордер Bybit/BingX через API
+MARKET_STALE_SEC = 75 * 60  # старше окна market_brain — реальный вход запрещён до свежего снимка
 
 
 def _worst(a: str, b: str) -> str:
@@ -74,6 +75,12 @@ def check(b, now: float | None = None) -> dict:
     brain = getattr(b, "brain", None)
     mk = "ok"
     why = []
+    market_at = getattr(brain, "at", 0.0) if brain is not None else 0.0
+    market_age = max(0.0, now - market_at) if market_at else None
+    if market_age is None or market_age > MARKET_STALE_SEC:
+        age_text = "снимка ещё нет" if market_age is None else f"снимок устарел на {market_age / 60:.0f} мин"
+        mk = "blocked" if live else "demo"
+        why.append(f"{age_text}: новые реальные покупки запрещены до обновления рынка")
     if brain is not None:
         p = brain.pause(now)
         if p:
