@@ -3,6 +3,8 @@
 import asyncio
 import time
 
+import pytest
+
 from bot.copytrade import (FILTER_DEFAULT, STALE_SEC, USDC_MINT, WSOL, CopyTrader, analyze_history, buy_links,
                            diagnose, learn_filter, parse_swap)
 from bot.dex import Pair
@@ -131,6 +133,51 @@ def test_buy_links_open_jupiter_inside_phantom():
     links = buy_links(MINT)
     assert links["jupiter"] == f"https://jup.ag/swap/SOL-{MINT}"
     assert links["phantom"].startswith("https://phantom.app/ul/browse/https%3A%2F%2Fjup.ag%2Fswap%2FSOL-")
+
+
+# --- устойчивость Solana RPC --------------------------------------------------------
+
+def test_rpc_cools_bad_endpoints_and_does_not_repeat_http_400_every_poll(monkeypatch):
+    from bot.copytrade import SolanaRpc
+    from bot.solana import WalletError
+
+    calls = []
+
+    async def bad_rpc(_session, url, _method, _params):
+        calls.append(url)
+        raise WalletError("узел Solana ответил ошибкой 400: invalid params")
+
+    monkeypatch.setattr("bot.copytrade._rpc", bad_rpc)
+    rpc = SolanaRpc(url="https://rpc-primary.invalid")
+
+    with pytest.raises(WalletError, match="временно охлаждаются"):
+        run(rpc.call("getSignaturesForAddress", ["wallet", {"limit": 1}]))
+    first_count = len(calls)
+    assert first_count == len(rpc.urls)
+
+    # The next polling tick must be served from cooldown state, not hit all providers again.
+    with pytest.raises(WalletError, match="временно охлаждаются"):
+        run(rpc.call("getSignaturesForAddress", ["wallet", {"limit": 1}]))
+    assert len(calls) == first_count
+
+
+def test_rpc_recovers_after_a_provider_cooldown_expires(monkeypatch):
+    from bot.copytrade import SolanaRpc
+    from bot.solana import WalletError
+
+    calls = []
+
+    async def recover_rpc(_session, url, _method, _params):
+        calls.append(url)
+        if url == "https://rpc-primary.invalid":
+            raise WalletError("узел Solana ответил ошибкой 400: invalid params")
+        return [{"signature": "ok"}]
+
+    monkeypatch.setattr("bot.copytrade._rpc", recover_rpc)
+    rpc = SolanaRpc(url="https://rpc-primary.invalid")
+    result = run(rpc.call("getSignaturesForAddress", ["wallet", {"limit": 1}]))
+    assert result == [{"signature": "ok"}]
+    assert rpc._cooldowns.get("https://rpc-primary.invalid", 0) > time.monotonic()
 
 
 # --- копитрейдер целиком на поддельных Solana и DexScreener ------------------------
