@@ -295,6 +295,34 @@ def test_discover_finds_early_buyers_and_rejects_bots():
     assert run(ct.discover(now + 60)) == []  # не чаще раза в 2 часа
 
 
+def test_axioma_watchlist_seeds_200_wallets_without_startup_rpc_burst():
+    import json
+    from pathlib import Path
+    from bot.copytrade import POLL_PER_STEP
+
+    now = time.time()
+    ct, rpc, _dex = setup(now)
+    watchlist = json.loads((Path(__file__).resolve().parents[1] / "data" / "axioma_wallets.json").read_text("utf-8"))
+    entries = watchlist["wallets"]
+    assert len(entries) == 200
+    assert ct.seed_wallets(entries, now) == 200
+    assert len(ct.active()) == 200
+    assert rpc.calls == []  # импорт не делает 200 сетевых запросов на старте
+
+    # Уже добавленный вручную кошелёк не перезаписывается данными watchlist.
+    first = entries[0]["address"]
+    ct.st["wallets"][first]["source"] = "user"
+    ct.st["wallets"][first]["name"] = "Моё имя"
+    assert ct.seed_wallets(entries, now + 1) == 0
+    assert ct.st["wallets"][first]["name"] == "Моё имя"
+
+    # Round-robin опрашивает только один пакет за шаг, а не все 200 сразу.
+    ct.st["on"] = True
+    run(ct.step(now + 2))
+    assert len(rpc.calls) == POLL_PER_STEP
+    assert len([w for w in ct.st["wallets"].values() if w["checked"] > 0]) == POLL_PER_STEP
+
+
 def test_export_restore_and_texts():
     now = time.time()
     ct, rpc, dex = setup(now)
