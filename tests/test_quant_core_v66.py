@@ -61,6 +61,26 @@ def test_friction_warnings_slippage_and_depth():
     assert friction_warnings([], 20.0, 100.0) == []
 
 
+def test_preflight_blocks_live_buys_when_market_snapshot_is_stale(bot_env):
+    b, _ = bot_env
+    now = time.time()
+    b.trader.state.live = True
+    b.brain.at = now - preflight.MARKET_STALE_SEC - 1
+    b.brain.coins = {"BTC": {"chg_1h": 0.0}}
+    pf = preflight.check(b, now)
+    market = next(c for c in pf["checks"] if c["name"] == "MARKET_REGIME")
+    assert market["status"] == "blocked"
+    assert "устарел" in market["why"]
+    assert preflight.buy_block(b, now)
+
+    # Безопасное восстановление: свежий снимок снимает именно stale-блокировку.
+    b.brain.at = now
+    pf = preflight.check(b, now)
+    market = next(c for c in pf["checks"] if c["name"] == "MARKET_REGIME")
+    assert market["status"] != "blocked"
+    assert preflight.buy_block(b, now) is None
+
+
 def test_preflight_blocks_ai_buy_on_crash_and_command(bot_env):
     b, session = bot_env
     pf = preflight.check(b)
