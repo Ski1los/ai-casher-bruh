@@ -53,7 +53,7 @@ RUG_LIQ_DROP = 0.3  # ликвидность упала до 30% от входа
 STEP_SEC = 30  # шаг копирования: чем быстрее заметили покупку кошелька, тем ближе наша цена к его цене
 MAX_STEP_SEC = 180  # узел Solana просит подождать — шаг растёт до 3 минут и сам возвращается к 30 с
 MAX_ACTIVE = 15  # сколько кошельков отслеживать одновременно (бесплатный узел Solana не любит лишних запросов)
-POLL_PER_STEP = MAX_ACTIVE  # проверяем все кошельки каждый шаг: 15 лёгких запросов за 30 с — далеко от лимитов узла
+POLL_PER_STEP = MAX_ACTIVE  # round-robin: 15 кошельков за шаг; 200 адресов проходят примерно за 7 минут
 NEW_TX_PER_WALLET = 8
 DISCOVER_EVERY_SEC = 2 * 3600
 DISCOVER_FAST_SEC = 20 * 60  # пока кошельков мало (< DISCOVER_FEW) — ищем чаще: без них нет ни копий, ни демо-сделок
@@ -536,6 +536,31 @@ class CopyTrader:
         return {"name": name, "source": source, "added": now, "status": "watch", "cursor": None, "checked": 0.0,
                 "hist": None, "rets": [], "n": 0, "wins": 0, "sum": 0.0, "streak": 0, "chase": [],
                 "last_trade": None, "reason": "", "tokens": []}
+
+    def seed_wallets(self, entries: list[dict], now: float | None = None) -> int:
+        """Добавить статический watchlist (Axiom/GMGN) без сетевых запросов при старте.
+
+        Seed-кошельки участвуют в том же честном round-robin опросе, что и остальные.
+        История не загружается пачкой при запуске: это предотвращает сотни RPC-запросов
+        и всплеск памяти на Render. Первый шаг только запоминает текущую сигнатуру.
+        """
+        now = time.time() if now is None else now
+        if not isinstance(entries, list):
+            return 0
+        added = 0
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            address = str(item.get("address") or item.get("trackedWalletAddress") or "").strip()
+            if not valid_address(address) or address in self.st["wallets"] or address in self.st["graveyard"]:
+                continue
+            name = str(item.get("name") or short(address)).strip()[:48] or short(address)
+            self.st["wallets"][address] = self._new_wallet(name, "axioma", now)
+            added += 1
+        if added:
+            self.changes += added
+            log.info("Axiom watchlist: добавлено %d кошельков; опрос пакетами по %d", added, POLL_PER_STEP)
+        return added
 
     async def add_wallet(self, address: str, name: str = "", source: str = "user", now: float | None = None) -> dict:
         address = address.strip()
