@@ -484,6 +484,9 @@ class SolanaRpc:
                     self.urls.remove(url)
                     self.urls.insert(0, url)
                 return res
+        if self.urls and all(self._cooldowns.get(url, 0.0) > time.monotonic() for url in self.urls):
+            retry_in = max(1, int(min(self._cooldowns[url] for url in self.urls) - time.monotonic()))
+            raise WalletError(f"все узлы Solana временно охлаждаются; повтор через ~{retry_in} с")
         raise WalletError(str(last) if last else "нет доступных узлов Solana")
 
 
