@@ -310,6 +310,7 @@ class MemeTrader:
         self._balance: tuple[float, int | None] = (0.0, None)
         self.last_error: str | None = None
         self.quote_failed = False  # последняя котировка Jupiter не удалась из-за сбоя или лимита (не «нет маршрута»)
+        self.market_gate = None  # общий fail-closed фильтр реальных покупок, подключается ArbitrageBot
 
     # --- состояние ----------------------------------------------------------
 
@@ -466,6 +467,10 @@ class MemeTrader:
         if not self.wallet:
             raise SwapError(self.key_error or "кошелёк бота не подключён: /meme → «Как подключить»")
         now = time.time() if now is None else now
+        if self.market_gate is not None:
+            reason = self.market_gate(now)
+            if reason:
+                raise SwapError(reason)
         usd = max(0.5, min(float(usd), MAX_SIZE_USD))
         async with self._lock:
             st = self.st
