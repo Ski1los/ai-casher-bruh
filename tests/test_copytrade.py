@@ -323,6 +323,12 @@ def test_axioma_watchlist_seeds_200_wallets_without_startup_rpc_burst():
     assert len(rpc.calls) == POLL_PER_STEP
     assert len([w for w in ct.st["wallets"].values() if w["checked"] > 0]) == POLL_PER_STEP
 
+    # Удалённый пользователем адрес Axiom не должен возвращаться при следующем запуске.
+    removed = entries[1]["address"]
+    assert ct.remove_wallet(removed)
+    assert removed in ct.st["graveyard"]
+    assert ct.seed_wallets(entries, now + 3) == 0
+
 
 def test_export_restore_and_texts():
     now = time.time()
