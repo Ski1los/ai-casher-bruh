@@ -19,6 +19,7 @@ import ctypes.util
 import gc
 import logging
 import os
+from pathlib import Path
 import resource
 import sys
 
@@ -95,6 +96,40 @@ def freeze_startup() -> int:
     return gc.get_freeze_count()
 
 
+def container_memory_mb(root: str | Path = "/sys/fs/cgroup") -> tuple[float, float] | None:
+    """Return (current usage, limit) for cgroup v2/v1, in MiB, when available.
+
+    Process RSS does not include other processes in the container or all cgroup
+    accounting, so expose both measurements. Never guess an unavailable limit.
+    """
+    root = Path(root)
+    candidates = (
+        (root / "memory.current", root / "memory.max"),
+        (root / "memory" / "memory.usage_in_bytes", root / "memory" / "memory.limit_in_bytes"),
+    )
+    for used_path, limit_path in candidates:
+        try:
+            used_raw = used_path.read_text("ascii").strip()
+            limit_raw = limit_path.read_text("ascii").strip()
+            if limit_raw == "max":
+                continue
+            used, limit = int(used_raw), int(limit_raw)
+            if used < 0 or limit <= 0 or limit >= (1 << 60):
+                continue
+            return used / (1024 * 1024), limit / (1024 * 1024)
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 def memory_line() -> str:
     now, peak = rss_mb(), peak_mb()
-    return f"{now:.0f} МБ сейчас (пик {peak:.0f} МБ) из {RENDER_RAM_MB} МБ"
+    line = f"{now:.0f} МБ RSS сейчас (пик {peak:.0f} МБ) · ориентир {RENDER_RAM_MB} МБ"
+    container = container_memory_mb()
+    if container:
+        used, limit = container
+        pct = used / limit * 100
+        line += f" · контейнер {used:.0f}/{limit:.0f} МБ ({pct:.0f}%)"
+        if pct >= 85:
+            line += " ⚠️ высокая загрузка RAM"
+    return line
