@@ -308,7 +308,13 @@ def test_axioma_watchlist_seeds_200_wallets_without_startup_rpc_burst():
     assert len(entries) == 200
     assert ct.seed_wallets(entries, now) == 200
     assert len(ct.active()) == 200
+    assert ct.auto_active_count() == 0
     assert rpc.calls == []  # импорт не делает 200 сетевых запросов на старте
+
+    # Лимит авто-подбора не блокируется 200 адресами из Axiom.
+    run(ct.add_wallet(W, "авто-кандидат", "auto", now + 1))
+    assert ct.auto_active_count() == 1
+    rpc.calls.clear()
 
     # Уже добавленный вручную кошелёк не перезаписывается данными watchlist.
     first = entries[0]["address"]
