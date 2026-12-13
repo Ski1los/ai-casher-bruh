@@ -6,8 +6,8 @@ import time
 
 from bot.dex import Pair
 from bot.gmgn import GmgnError
-from bot.pulse import (AVOID_MIN, BEST_MIN, HOLD_H, PRESETS, Pulse, bucket_ids, exit_point, is_safe, net_pct,
-                       passes)
+from bot.pulse import (AVOID_MIN, BEST_MIN, HOLD_H, MAX_NEW, PRESETS, UPDATE_SEC, Pulse, bucket_ids, exit_point,
+                       is_safe, net_pct, passes)
 
 app_env = __import__("tests.test_webapp", fromlist=["app_env"]).app_env
 
@@ -346,3 +346,9 @@ def test_webapp_pulse_and_mirror(app_env):
         assert b.pulse.st["on"] is False and b.mentors.live.mirror.st["on"] is False
 
     call(b, go)
+
+
+def test_meme_candidate_intake_is_more_active_without_faster_polling():
+    # Больше новых кандидатов за тот же скан, но меньше фоновых запросов на переоценку.
+    assert MAX_NEW == 6
+    assert UPDATE_SEC == 90
