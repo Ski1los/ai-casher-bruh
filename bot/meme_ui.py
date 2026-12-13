@@ -71,6 +71,8 @@ def keyboard(b: ArbitrageBot) -> InlineKeyboardMarkup:
     rows.append([InlineKeyboardButton(text="🔄 Обновить", callback_data="mt:show"),
                  InlineKeyboardButton(text="🧠 Чему научился", callback_data="mt:learn")])
     if mt.configured:
+        rows.append([InlineKeyboardButton(text="💸 Пополнить с биржи", callback_data="xf:wl"),
+                     InlineKeyboardButton(text="🏦 Вернуть на биржу", callback_data="xf:wb")])
         rows.append([InlineKeyboardButton(text="❔ Как это работает", callback_data="mt:help")])
     url = b.app_url()
     if url:

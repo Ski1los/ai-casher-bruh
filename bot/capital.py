@@ -309,6 +309,18 @@ class Capital:
                         f"/set max_trade ${self.b.settings.max_trade_usd:g}). Подробно: /capital", False))
         return out
 
+    def moved(self, usd: float, now: float | None = None) -> None:
+        """💸 Деньги ушли на кошелёк «Бот» (usd < 0) или вернулись с него (usd > 0): это не убыток и не прибыль —
+        двигаем вложенное, пик, оценку и точки «за сутки» на ту же сумму (v71)."""
+        st = self.st
+        if not usd or st["base"] < MIN_BASE:
+            return
+        now = time.time() if now is None else now
+        for k in ("base", "peak", "eq"):
+            st[k] = max(0.0, st[k] + usd)
+        st["marks"] = [[m[0], max(0.0, m[1] + usd)] for m in st["marks"]]
+        self._event(f"{'вернул с' if usd > 0 else 'отправил на'} кошелёк «Бот» {money(abs(usd))} (не убыток)", now)
+
     # --- действия владельца -----------------------------------------------------------------------
 
     def rebase(self, now: float | None = None) -> str:
