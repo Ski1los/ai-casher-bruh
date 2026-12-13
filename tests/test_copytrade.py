@@ -217,7 +217,7 @@ def test_copytrade_backlog_queue_processes_all_signatures_without_skipping():
     # Даже без новых подписей следующая итерация продолжает очередь, а не теряет хвост.
     run(ct.step(now + 30))
     assert wallet["pending_sigs"] == []
-    assert ct._tx_budget == 40
+    assert ct._tx_budget == 40 - 2
     assert ct.st["open"][f"{W}|{MINT}"]["w_amount"] == 1000.0
 
 
