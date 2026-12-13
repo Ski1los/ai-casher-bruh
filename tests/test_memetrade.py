@@ -227,6 +227,23 @@ def test_env_key_configures_wallet_and_bad_key_explains():
         run(none.buy(MINT, 2))
 
 
+def test_real_meme_buys_respect_shared_market_gate_but_sells_remain_allowed():
+    now = time.time()
+    ct, _, dex = setup(now)
+    mt, chain, jup = trader(ct)
+    dex.set_price(MINT, 0.015)
+    mt.market_gate = lambda _now=None: "рынок устарел — покупка заблокирована"
+    with pytest.raises(SwapError, match="рынок устарел"):
+        run(mt.buy(MINT, 2, now=now))
+    assert not jup.orders and chain.lamports == int(0.1 * LAMPORTS)
+
+    mt.market_gate = None
+    run(mt.buy(MINT, 2, now=now))
+    mt.market_gate = lambda _now=None: "рынок устарел — покупка заблокирована"
+    result = run(mt.sell(MINT, "выход", now=now + 60))
+    assert result is not None and not mt.st["positions"]
+
+
 def test_manual_buy_sell_with_pnl_and_rent_back():
     now = time.time()
     ct, _, dex = setup(now)
