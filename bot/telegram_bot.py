@@ -563,6 +563,7 @@ class ArbitrageBot:
         # состояние — в copy.st["news"]
         self.news = news.News(self)
         self.brain = market_brain.Brain(self)  # 🧠 общая картина рынка: режим, обвал → пауза покупок
+        self.trader.brain = self.brain  # все реальные покупки CEX проходят через общий фильтр свежести/режима рынка
         # 🤖 торговля по новостям: новость → токен → проверки → сделка; демо, потом реал (bot/news_trade.py)
         self.newstrade = news_trade.NewsTrader(self)
         # 🎯 снайпер мемкоинов: новость/сигнал → токен → проверки риска → сделка за секунды (bot/sniper.py);
