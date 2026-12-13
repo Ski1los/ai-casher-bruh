@@ -176,6 +176,30 @@ def close_accounts_tx(kp: Keypair, accounts: list[tuple[str, str]], blockhash: s
     return shortvec_encode(1) + kp.sign(msg) + msg
 
 
+SYSTEM_PROGRAM = bytes(32)  # 11111111111111111111111111111111
+SYSTEM_TRANSFER = 2
+
+
+def transfer_tx(kp: Keypair, to: str, lamports: int, blockhash: str) -> bytes:
+    """Транзакция «перевести SOL с кошелька бота на адрес to» (системная программа, инструкция Transfer)."""
+    dest = b58decode(to)
+    bh = b58decode(blockhash)
+    if len(dest) != 32 or len(bh) != 32:
+        raise ValueError("битый адрес или blockhash")
+    if dest == kp.public:
+        raise ValueError("нельзя переводить самому себе")
+    if not 0 < int(lamports) < 2 ** 64:
+        raise ValueError("сумма должна быть больше 0")
+    keys = [kp.public, dest, SYSTEM_PROGRAM]
+    msg = bytearray([1, 0, 1])  # 1 подпись; системная программа только читается
+    msg += shortvec_encode(len(keys)) + b"".join(keys) + bh
+    msg += shortvec_encode(1) + bytes([2]) + shortvec_encode(2) + bytes([0, 1])
+    data = SYSTEM_TRANSFER.to_bytes(4, "little") + int(lamports).to_bytes(8, "little")
+    msg += shortvec_encode(len(data)) + data
+    msg = bytes(msg)
+    return shortvec_encode(1) + kp.sign(msg) + msg
+
+
 # ---------------------------------------------------------------------------
 # Защита от утечки: человек случайно прислал ключ или сид-фразу в чат
 # ---------------------------------------------------------------------------

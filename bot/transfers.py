@@ -38,6 +38,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .trading import STABLES, TradeError, human_error, parse_bingx_key, parse_bybit_key
+from .wallet_fund import WALLET
 
 if TYPE_CHECKING:
     from .telegram_bot import ArbitrageBot
@@ -55,7 +56,9 @@ TRACK_SEC = 120
 SLOW_SEC = 6 * 3600      # дольше — пишем, что перевод задерживается
 KEEP_ITEMS = 25
 DEFAULTS = {"allowed": False, "auto": False, "max_usd": 30.0, "day_usd": 100.0, "day": "", "day_sent": 0.0,
-            "items": [], "last_auto": 0.0, "ips": {}}
+            "items": [], "last_auto": 0.0, "ips": {},
+            # 💸 кошелёк «Бот» (v71): автопополнение с биржи, если реальная торговля мемкоинами включена
+            "wallet_auto": False, "wallet_last": 0.0, "wallet_low": 3.0, "wallet_target": 10.0}
 IP_CHECK_SEC = 3600
 IPS_KEEP = 20            # BingX принимает до 20 IP на ключ
 WD_INFO_SEC = 600
@@ -149,6 +152,9 @@ class TransferPlan:
     tag: str | None = None
     created_at: float = field(default_factory=time.time)
     source: str = "manual"
+    kind: str = "ex"            # ex — между биржами; to_wallet / from_wallet — 💸 кошелёк «Бот» (bot/wallet_fund.py)
+    buy_usd: float = 0.0        # to_wallet: сколько USDT потратить на покупку SOL перед выводом
+    target_usd: float = 0.0     # to_wallet: сколько $ хотели отправить
 
     @property
     def ok(self) -> bool:
@@ -176,6 +182,8 @@ class Transfers:
         self._wd: dict[str, object] = {}      # биржа → ccxt-экземпляр с ключом вывода
         self._wd_info: dict[str, tuple[float, dict]] = {}
         self.ip_now: str | None = None
+        from .wallet_fund import WalletFund
+        self.wallet = WalletFund(b)  # 💸 кошелёк «Бот» ⇄ биржи
 
     # --- состояние ---------------------------------------------------------------------------------
 
@@ -192,7 +200,8 @@ class Transfers:
         return st
 
     def name(self, ex: str) -> str:
-        return self.b.scanner.display_name(ex)
+        from .wallet_fund import WALLET, WALLET_NAME
+        return WALLET_NAME if ex == WALLET else self.b.scanner.display_name(ex)
 
     def other(self, ex: str) -> str | None:
         rest = [n for n in self.b.scanner.exchanges if n != ex]
@@ -423,31 +432,8 @@ class Transfers:
                 plan.add("bad", f"{self.name(ex_name)} ({role}): ключ не работает — {t.key_status[ex_name]}")
         if any(s == "bad" for s, _ in plan.checks):
             return plan
-        if paper:
-            pass
-        elif src in self.wd_creds:
-            info = await self.wd_info(src, force=force)
-            if info.get("error"):
-                ip = f" ({self.ip_now})" if self.ip_now else ""
-                plan.add("bad", f"ключ вывода {self.name(src)} биржа не приняла: " + (
-                    f"IP сервера{ip} не в белом списке ключа — добавь его (/transfer ip)" if info.get("ip_error")
-                    else info["error"]))
-            elif info.get("known") is False:
-                plan.add("warn", f"права ключа вывода {self.name(src)} биржа сообщила непонятно — "
-                                 "если права нет, биржа откажет при выводе и бот покажет причину")
-            elif not info.get("withdraw") and info:
-                plan.add("bad", f"у ключа вывода {self.name(src)} нет права Withdraw — включи его в настройках ключа "
-                                f"(биржа сообщила: {perms_seen(info)})")
-            else:
-                plan.add("ok", f"отдельный ключ вывода {self.name(src)}: вывод разрешён, биржа принимает IP сервера")
-        else:
-            perm = self.can_withdraw_key(src)
-            if perm is False:
-                plan.add("bad", f"у ключа {self.name(src)} нет права вывода (Withdraw). Как включить безопасно: /transfer help")
-            elif perm is None:
-                plan.add("warn", f"права ключа {self.name(src)} неизвестны — проверю при выводе")
-            else:
-                plan.add("ok", f"ключ {self.name(src)}: вывод разрешён")
+        if not paper:
+            await self.key_checks(plan, src, force)
         try:
             cs, cd = await asyncio.gather(self.currency(src, coin, force), self.currency(dst, coin, force))
         except Exception as e:
@@ -543,6 +529,32 @@ class Transfers:
         if not st["allowed"] and not paper:
             plan.add("bad", "переводы ещё не разрешены — /transfer → «🔓 Разрешить переводы»")
         return plan
+
+    async def key_checks(self, plan: TransferPlan, src: str, force: bool = False) -> None:
+        """Есть ли у ключа биржи-источника право вывода (отдельный ключ вывода или торговый)."""
+        if src in self.wd_creds:
+            info = await self.wd_info(src, force=force)
+            if info.get("error"):
+                ip = f" ({self.ip_now})" if self.ip_now else ""
+                plan.add("bad", f"ключ вывода {self.name(src)} биржа не приняла: " + (
+                    f"IP сервера{ip} не в белом списке ключа — добавь его (/transfer ip)" if info.get("ip_error")
+                    else info["error"]))
+            elif info.get("known") is False:
+                plan.add("warn", f"права ключа вывода {self.name(src)} биржа сообщила непонятно — "
+                                 "если права нет, биржа откажет при выводе и бот покажет причину")
+            elif not info.get("withdraw") and info:
+                plan.add("bad", f"у ключа вывода {self.name(src)} нет права Withdraw — включи его в настройках ключа "
+                                f"(биржа сообщила: {perms_seen(info)})")
+            else:
+                plan.add("ok", f"отдельный ключ вывода {self.name(src)}: вывод разрешён, биржа принимает IP сервера")
+        else:
+            perm = self.can_withdraw_key(src)
+            if perm is False:
+                plan.add("bad", f"у ключа {self.name(src)} нет права вывода (Withdraw). Как включить безопасно: /transfer help")
+            elif perm is None:
+                plan.add("warn", f"права ключа {self.name(src)} неизвестны — проверю при выводе")
+            else:
+                plan.add("ok", f"ключ {self.name(src)}: вывод разрешён")
 
     def keep(self, plan: TransferPlan) -> None:
         now = time.time()
@@ -780,6 +792,12 @@ class Transfers:
         old = self.plans.pop(plan_id, None)
         if old is None or time.time() - old.created_at > PLAN_TTL_SEC:
             raise TradeError("проверка устарела — запусти /transfer заново")
+        if old.kind == "from_wallet":
+            async with self._lock:
+                return await self.wallet.execute_from_wallet(old, actor)
+        if old.kind == "to_wallet":
+            async with self._lock:
+                return await self.wallet.execute_to_wallet(old, actor)
         async with self._lock:
             if self.b.trader.parked(old.src, old.coin) > 0:  # 💰 сначала забираем из копилки, потом выводим
                 await self.b.trader.make_room(old.src, old.coin, float(old.amount) + float(old.fee or 0))
@@ -821,6 +839,11 @@ class Transfers:
                 continue
             title = f"{fmt(it['amount'])} {it['coin']} {self.name(it['src'])} → {self.name(it['dst'])}"
             try:
+                if it["src"] == WALLET and not it.get("confirmed") and await self.wallet.tx_lost(it, now):
+                    it["status"] = "failed"
+                    msgs.append(f"❌ <b>Перевод не прошёл</b>: {html.escape(title)} — сеть Solana его не приняла. "
+                                "SOL остался на кошельке «Бот», можно повторить: /transfer")
+                    continue
                 if it["status"] == "sent":
                     since = int(it["at"] * 1000) - 120_000
                     try:
@@ -838,7 +861,12 @@ class Transfers:
                             continue
                         if s == "ok":
                             it["status"] = "out"
-                if it["status"] == "out" or now - it["at"] > 600:
+                if it["dst"] == WALLET:  # 💸 на кошелёк: биржа отправила — значит, дошло (Solana — секунды)
+                    if it["status"] == "out":
+                        it["status"] = "done"
+                        msgs.append(self.wallet.arrived_text(it))
+                        continue
+                elif it["status"] == "out" or now - it["at"] > 600:
                     dep = await self.b.trader._ex(it["dst"]).fetch_deposits(it["coin"], int(it["at"] * 1000) - 120_000)
                     low = it["amount"] - (it.get("fee") or 0) - 1e-9
                     got = next((d for d in dep or [] if d.get("status") == "ok"
@@ -846,6 +874,8 @@ class Transfers:
                     if got:
                         it["status"] = "done"
                         it["got"] = float(got.get("amount") or 0)
+                        if it["src"] == WALLET:
+                            self.wallet.returned(it)
                         note = await self.to_trading(it["dst"], it["coin"], it["got"])
                         msgs.append(f"✅ <b>Перевод дошёл</b>: {html.escape(title)} — зачислено {fmt(it['got'])} "
                                     f"{it['coin']} за {max(1, round((now - it['at']) / 60))} мин.{note}")
@@ -927,13 +957,22 @@ class Transfers:
         head = (f"🔁 <b>Перевод {fmt(plan.amount)} {html.escape(plan.coin)}</b> "
                 f"{html.escape(self.name(plan.src))} → {html.escape(self.name(plan.dst))}") if plan.amount else \
             f"🔁 <b>Перевод {html.escape(plan.coin)}</b> {html.escape(self.name(plan.src))} → {html.escape(self.name(plan.dst))}"
+        if plan.kind == "to_wallet":
+            head = (f"💸 <b>Пополнение кошелька «Бот»</b>: {fmt(plan.amount)} SOL"
+                    + (f" (≈${plan.usd:.2f})" if plan.usd else "") + f" с {html.escape(self.name(plan.src))}")
+        elif plan.kind == "from_wallet":
+            head = (f"🏦 <b>Кошелёк «Бот» → {html.escape(self.name(plan.dst))}</b>: {fmt(plan.amount)} SOL"
+                    + (f" (≈${plan.usd:.2f})" if plan.usd else ""))
         lines = [head, "<b>Анализ перед выводом:</b>"]
         for s, t in plan.checks:
             t = html.escape(t)
             if plan.address and plan.address in t:  # полный адрес — нажатием копируется
                 t = t.replace(html.escape(plan.address), f"<code>{html.escape(plan.address)}</code>")
             lines.append(f"{icon[s]} {t}")
-        if plan.ok:
+        if plan.ok and plan.kind != "ex":
+            lines.append(("\nСначала куплю SOL, потом выведу. " if plan.buy_usd else "\n")
+                         + "В сети Solana это обычно 1–5 минут. Проверка действует 5 минут.")
+        elif plan.ok:
             got = plan.amount - (plan.fee or 0)
             lines.append(f"\nПридёт ≈ <b>{fmt(got)}–{fmt(plan.amount)} {html.escape(plan.coin)}</b> "
                          f"(биржи по-разному берут комиссию). Обычно 2–30 минут. Проверка действует 5 минут.")
@@ -956,6 +995,7 @@ class Transfers:
             lines.append(f"• {kind} {html.escape(self.name(n))}: вывод "
                          + ("✅ разрешён" if perm else "⛔ не разрешён — /transfer help" if perm is False else
                             "❔ проверю при первом переводе"))
+        lines += self.wallet.panel_lines()
         items = self.st["items"][-5:][::-1]
         if items:
             lines.append("\n<b>Последние переводы:</b>")
@@ -967,6 +1007,8 @@ class Transfers:
         lines += ["", "<b>Как пользоваться:</b>",
                   "<code>/transfer USDT 20 bybit bingx</code> — проверить и перевести",
                   "<code>/transfer USDT all bingx bybit</code> — всё, что свободно",
+                  "<code>/transfer wallet 10 bybit</code> — 💸 $10 на кошелёк «Бот» (SOL купит сам)",
+                  "<code>/transfer home bybit</code> — 🏦 весь свободный SOL с кошелька «Бот» на биржу",
                   "<code>/transfer check LUNA</code> — открыт ли вывод/ввод монеты на обеих биржах",
                   "<code>/transfer limit 30 100</code> — лимиты за раз и в сутки",
                   "<code>/transfer test</code> — 🧪 проверить вывод в обе стороны без перевода",
@@ -1071,6 +1113,10 @@ def panel_kb(b: ArbitrageBot) -> InlineKeyboardMarkup:
                                   callback_data="xf:deny" if st["allowed"] else "xf:allow")],
             [InlineKeyboardButton(text=f"⚖️ Автобаланс: {'выключить' if st['auto'] else 'включить'}",
                                   callback_data="xf:auto")],
+            [InlineKeyboardButton(text="💸 Биржа → кошелёк Бот", callback_data="xf:wl"),
+             InlineKeyboardButton(text="🏦 Бот → биржа", callback_data="xf:wb")],
+            [InlineKeyboardButton(text=f"🤖 Автопополнение Бота: {'выключить' if st['wallet_auto'] else 'включить'}",
+                                  callback_data="xf:wauto")],
             [InlineKeyboardButton(text="🔑 Как дать ключу право вывода", callback_data="xf:help")]]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -1116,6 +1162,11 @@ async def transfers_loop(b: ArbitrageBot) -> None:
                     await b.notify("⚖️ <b>Автобаланс</b>: " + b.transfers.plan_text(plan).split("\n", 1)[0]
                                    + f"\nНа {html.escape(b.transfers.name(plan.dst))} не хватало USDT для автоторговли. "
                                      "Сообщу, когда дойдёт. Выключить: /transfer", urgent=True)
+                plan = await b.transfers.wallet.auto_step(now)
+                if plan is not None and plan.ok:
+                    await b.notify("🤖 <b>Автопополнение кошелька «Бот»</b>: " + b.transfers.plan_text(plan).split("\n", 1)[0]
+                                   + "\nНа кошельке было меньше $" + f"{b.transfers.st['wallet_low']:g}"
+                                   + " для мемкоинов. Сообщу, когда дойдёт. Выключить: /transfer", urgent=True)
         except Exception:
             log.exception("Переводы: цикл")
         b._beats["transfers"] = time.time()
@@ -1194,6 +1245,43 @@ def register(b: ArbitrageBot) -> None:
             b.save_trading()
             await b._backup_now()
             await message.answer(f"✅ Лимиты переводов: ${mx:g} за раз, ${day:g} в сутки.")
+            return
+        if head in ("wallet", "кошелёк", "кошелек", "bot", "бот"):
+            exs = [x for x in args[1:] if not _AMOUNT.match(x)]
+            nums = [x for x in args[1:] if _AMOUNT.match(x)]
+            if not exs or not nums:
+                text, kb = tf.wallet.to_menu()
+                await b._answer(message, text, kb)
+                return
+            try:
+                src = b.trader.resolve_exchange(exs[0])
+                usd = float(nums[0].replace(",", "."))
+            except TradeError as e:
+                await message.answer(f"❌ {html.escape(str(e))}")
+                return
+            await message.answer("🔍 Проверяю: SOL на бирже, вывод, комиссия, лимиты, адрес кошелька…")
+            plan = await tf.wallet.analyze_to_wallet(src, usd)
+            if plan.ok:
+                tf.keep(plan)
+            await b._answer(message, tf.plan_text(plan), plan_kb(plan))
+            return
+        if head in ("home", "back", "назад", "домой", "вернуть"):
+            exs = [x for x in args[1:] if not _AMOUNT.match(x) and x.lower() not in ("all", "всё", "все")]
+            nums = [x for x in args[1:] if _AMOUNT.match(x)]
+            if not exs:
+                text, kb = tf.wallet.from_menu()
+                await b._answer(message, text, kb)
+                return
+            try:
+                dst = b.trader.resolve_exchange(exs[0])
+            except TradeError as e:
+                await message.answer(f"❌ {html.escape(str(e))}")
+                return
+            await message.answer("🔍 Проверяю: баланс кошелька, ввод SOL на бирже, адрес пополнения…")
+            plan = await tf.wallet.analyze_from_wallet(dst, float(nums[0].replace(",", ".")) if nums else "all")
+            if plan.ok:
+                tf.keep(plan)
+            await b._answer(message, tf.plan_text(plan), plan_kb(plan))
             return
         if head in ("check", "проверка", "статус"):
             if len(args) < 2:
@@ -1274,6 +1362,39 @@ def register(b: ArbitrageBot) -> None:
             await cb.answer()
             await b._send(chat, HELP_TEXT)
             return
+        if action == "wauto":
+            if not tf.st["allowed"] and not tf.st["wallet_auto"]:
+                await cb.answer("Сначала разрешите переводы", show_alert=True)
+                return
+            tf.st["wallet_auto"] = not tf.st["wallet_auto"]
+            b.save_trading()
+            await cb.answer("🤖 Автопополнение включено" if tf.st["wallet_auto"] else "Автопополнение выключено")
+            await b._send(chat, tf.panel_text(), panel_kb(b))
+            return
+        if action in ("wl", "wb") and len(parts) <= 2:
+            await cb.answer()
+            text, kb = tf.wallet.to_menu() if action == "wl" else tf.wallet.from_menu()
+            await b._send(chat, text, kb)
+            return
+        if action in ("wl", "wb"):
+            ex = parts[2]
+            if ex not in b.scanner.exchanges:
+                await cb.answer("Нет такой биржи", show_alert=True)
+                return
+            await cb.answer("Проверяю…")
+            try:
+                plan = (await tf.wallet.analyze_to_wallet(ex, float(parts[3])) if action == "wl"
+                        else await tf.wallet.analyze_from_wallet(ex, "all"))
+            except (IndexError, ValueError):
+                return
+            except Exception as e:
+                log.exception("Кошелёк Бот: анализ")
+                await b._send(chat, f"❌ Проверка прервалась: {html.escape(human_error(e))}")
+                return
+            if plan.ok:
+                tf.keep(plan)
+            await b._send(chat, tf.plan_text(plan), plan_kb(plan))
+            return
         if action == "test":
             await cb.answer("Проверяю… деньги никуда не уходят")
             try:
@@ -1305,6 +1426,15 @@ def register(b: ArbitrageBot) -> None:
                 it = await tf.execute(parts[2], actor=uid)
             except TradeError as e:
                 await b._send(chat, f"❌ Не перевёл: {html.escape(str(e))}")
+                return
+            if WALLET in (it["src"], it["dst"]):
+                text = (f"🚀 <b>Отправлено</b>: {fmt(it['amount'])} SOL {html.escape(tf.name(it['src']))} → "
+                        f"{html.escape(tf.name(it['dst']))}"
+                        + (f" (сначала купил SOL на ${it['bought_usd']:.2f})" if it.get("bought_usd") else "")
+                        + ". Сообщу, когда дойдёт (обычно 1–5 минут).")
+                await b._send(chat, text)
+                await b.notify(text, actor=uid, skip_actor=True, urgent=True)
+                await b._backup_now()
                 return
             text = (f"🚀 <b>Вывод отправлен</b>: {fmt(it['amount'])} {html.escape(it['coin'])} "
                     f"{html.escape(tf.name(it['src']))} → {html.escape(tf.name(it['dst']))}, сеть {html.escape(it['network'])}. "
