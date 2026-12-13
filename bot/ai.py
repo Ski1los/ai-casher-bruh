@@ -232,7 +232,7 @@ SKIP_MODELS = ("whisper", "tts", "guard", "embed", "image", "vision", "audio", "
                "transcribe", "compound", "safeguard", "lite", "nano")
 SMALL_MODEL_RE = re.compile(r"(?<![\d.])[138]b(?![a-z])")  # 1b/3b/8b/a3b — слабые; но не «31b» (Gemma 4 31B умная)
 
-MAX_CONTEXT_CHARS = 9_000  # ≈3 тыс. токенов: вместе с ответом влезает в бесплатный лимит Groq 8K токенов/мин
+MAX_CONTEXT_CHARS = 8_500  # ≈3 тыс. токенов: вместе с ответом влезает в бесплатный лимит Groq 8K токенов/мин
 HISTORY_TURNS = 3  # сколько последних вопросов-ответов помнить в чате
 REQUEST_TIMEOUT = 90
 COUNCIL_MAX = 7  # сколько ИИ максимум спрашивает консилиум
@@ -947,6 +947,35 @@ def extract_orders(text: str) -> tuple[str, list[OrderIntent]]:
     return ORDER_LINE.sub("", text).strip(), orders[:3]
 
 
+# 🛫 v66 (промт «Quant Core»): модели, привыкшие к формату «CMD:ORDER|buy|bybit|BTC|5|none|причина», тоже понимаем —
+# переводим такие строки в наш формат ORDER/SET, а тревоги CMD:ALERT / ALERT достаём отдельно.
+CMD_ORDER = re.compile(r"^[^\w\n]*CMD:ORDER\|(buy|sell)\|([a-z0-9._-]+)\|([a-z0-9]{1,15})\|(\d[\d.,]*%?|all)\|"
+                       r"(none|\d[\d.,]*)\|?(.*)$", re.M | re.I)
+CMD_SET = re.compile(r"^[^\w\n]*CMD:SET\|([a-z_]+)\|(-?\d[\d.,]*)\|?(.*)$", re.M | re.I)
+ALERT_LINE = re.compile(r"^[^\w\n]*(?:CMD:)?ALERT[|\s:]+(CRITICAL|WARNING|INFO)[|\s:—–-]+(.{3,300})$", re.M | re.I)
+ALERT_ICON = {"CRITICAL": "🚨 <b>КРИТИЧНО</b>", "WARNING": "⚠️ <b>Внимание</b>", "INFO": "ℹ️"}
+
+
+def normalize_cmd(text: str) -> str:
+    """CMD:ORDER/CMD:SET → строки ORDER/SET, которые понимают extract_orders/extract_proposals."""
+    def order(m: re.Match) -> str:
+        price = "" if m.group(5).lower() == "none" else f" @{m.group(5)}"
+        why = m.group(6).strip(" |")
+        return f"ORDER {m.group(1)} {m.group(2)} {m.group(3)} {m.group(4)}{price}" + (f" — {why}" if why else "")
+
+    def setting(m: re.Match) -> str:
+        why = m.group(3).strip(" |")
+        return f"SET {m.group(1)}={m.group(2)}" + (f" — {why}" if why else "")
+
+    return CMD_SET.sub(setting, CMD_ORDER.sub(order, text))
+
+
+def extract_alerts(text: str) -> tuple[str, list[tuple[str, str]]]:
+    """Строки тревоги ИИ → [(уровень, текст)] (максимум 3), сами строки из ответа убираем."""
+    alerts = [(m.group(1).upper(), m.group(2).strip(" *_`|")) for m in ALERT_LINE.finditer(text)]
+    return ALERT_LINE.sub("", text).strip(), alerts[:3]
+
+
 _ENABLE = r"(включ|разреш|активир|постав\w* галоч|отмет)"
 _WITHDRAW = r"(вывод|withdraw)"
 _BAD_ADVICE = re.compile(rf"{_ENABLE}\w*[^.!?\n]{{0,40}}{_WITHDRAW}|{_WITHDRAW}[^.!?\n]{{0,30}}{_ENABLE}", re.I)
@@ -1081,6 +1110,18 @@ verdict «принят» — бот уже так делает, «не подт�
 сигналом), rules — стоп и тейк, которые бот подобрал сам. Это демо: реальный результат обычно хуже на 1–3%. \
 extras.ai_council_last — итог последнего консилиума нескольких ИИ (/council): verdict trade/careful/wait, agree из answered.
 
+Протокол Quant Core (блок preflight в ДАННЫХ — проверки, посчитанные кодом бота: щит капитала, рынок, вердикты \
+стратегий, ключи, деньги; это факты, не спорь с ними и не выдумывай свои цифры):
+- Если вопрос про конкретную сделку, сигнал или «стоит ли покупать/включать», начни ответ строкой статуса \
+✅ РАЗРЕШЕНО / ⚠️ ТОЛЬКО ДЕМО / 🛑 ЗАБЛОКИРОВАНО (по preflight.status и вердикту стратегии), затем «Математика:» \
+(чистая прибыль = спред − комиссия входа − комиссия выхода − плата за вывод − проскальзывание, с цифрами) и «Риски:» \
+(конкретно: глубина стакана, закрытый вывод, мин. ордер). На общие вопросы — обычный ответ без этой схемы.
+- preflight blocked — не предлагай ORDER на покупку; стратегия с verdict losing — деньги не включать, flat/data — только демо.
+- Капитал меньше $50: советуй /autopilot или демо — ручной межбиржевой арбитраж на такой сумме убыточен из-за платы за вывод.
+- Мемкоин без данных /rug и /dex не советуй; ликвидность < $10k или honeypot — тревога CRITICAL.
+- Угроза деньгам — отдельной строкой в конце: «ALERT CRITICAL — текст» (ключ с выводом при выключенных переводах, \
+honeypot, капитал у пола щита) или «ALERT WARNING — текст». CRITICAL отменяет все ORDER в ответе. Без угроз ALERT не пиши.
+
 Изменение настроек бота. Если по данным видно, что настройку стоит поменять, в самом конце ответа \
 добавь отдельные строки строго в формате:
 SET ключ=число — короткая причина
@@ -1132,6 +1173,7 @@ class Answer:
     proposals: list[Proposal]
     model: str | None = None
     orders: list[OrderIntent] = field(default_factory=list)
+    alerts: list[tuple[str, str]] = field(default_factory=list)  # 🛫 тревоги ИИ: [(CRITICAL|WARNING|INFO, текст)]
 
 
 class AIAssistant:
@@ -1160,11 +1202,16 @@ class AIAssistant:
         }
 
     async def _run(self, messages: list[dict], max_tokens: int = 1200, allow_orders: bool = False) -> Answer:
-        raw = guard_withdraw(await self.client.chat(messages, max_tokens=max_tokens))
-        text, proposals = extract_proposals(raw)
+        raw = normalize_cmd(guard_withdraw(await self.client.chat(messages, max_tokens=max_tokens)))
+        text, alerts = extract_alerts(raw)
+        text, proposals = extract_proposals(text)
         text, orders = extract_orders(text)  # из разборов ордера выкидываются: только по прямой просьбе
-        return Answer(to_telegram_html(text) or "🤷 Пустой ответ", proposals, self.client.last_model,
-                      orders if allow_orders else [])
+        if any(lv == "CRITICAL" for lv, _ in alerts):
+            orders = []  # критическая угроза — никаких ордеров из этого ответа
+        body = to_telegram_html(text) or "🤷 Пустой ответ"
+        if alerts:
+            body = "\n".join(f"{ALERT_ICON[lv]}: {html.escape(msg)}" for lv, msg in alerts) + "\n\n" + body
+        return Answer(body, proposals, self.client.last_model, orders if allow_orders else [], alerts)
 
     async def ask(self, chat_id: int, question: str, context: dict) -> Answer:
         question = question.strip()[:2000]

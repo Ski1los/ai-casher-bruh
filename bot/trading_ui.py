@@ -211,7 +211,13 @@ def tri_rows(b: ArbitrageBot, triangles: list[TriOpportunity]) -> list[list[Inli
 async def plans_from_intents(b: ArbitrageBot, intents: list[OrderIntent]) -> tuple[str, list[list[InlineKeyboardButton]]]:
     """Ордера, которые предложил ИИ → предпросмотры с кнопками подтверждения."""
     blocks, rows = [], []
+    from .preflight import buy_block
+    pf_block = buy_block(b) if b.trader.state.live else None  # 🛫 обвал рынка / опасный ключ — покупки ИИ не пускаем
     for it in intents:
+        if pf_block and it.side == "buy":
+            blocks.append(f"🛑 Покупку {html.escape(it.coin)} не готовлю — предполётная проверка: {html.escape(pf_block)}. "
+                          "Подробно: /preflight")
+            continue
         try:
             name = b.trader.resolve_exchange(it.exchange)
             if it.price:
