@@ -199,6 +199,28 @@ def setup(now):
     return ct, rpc, dex
 
 
+def test_copytrade_backlog_queue_processes_all_signatures_without_skipping():
+    from bot.copytrade import NEW_TX_PER_WALLET
+
+    now = time.time()
+    ct, rpc, dex = setup(now)
+    dex.set_price(MINT, 0.015)
+    for k in range(10):
+        rpc.push(W, buy_tx(f"burst{k}", now + k + 1, amount=100.0, sol=0.01, new_account=False))
+
+    run(ct.step(now + 20))
+    wallet = ct.st["wallets"][W]
+    assert len(wallet["pending_sigs"]) == 10 - NEW_TX_PER_WALLET
+    assert ct._tx_budget == 40 - NEW_TX_PER_WALLET
+    assert f"{W}|{MINT}" in ct.st["open"]
+
+    # Даже без новых подписей следующая итерация продолжает очередь, а не теряет хвост.
+    run(ct.step(now + 30))
+    assert wallet["pending_sigs"] == []
+    assert ct._tx_budget == 40
+    assert ct.st["open"][f"{W}|{MINT}"]["w_amount"] == 1000.0
+
+
 def test_copy_buy_then_wallet_sell_closes_paper_copy_with_costs():
     now = time.time()
     ct, rpc, dex = setup(now)
