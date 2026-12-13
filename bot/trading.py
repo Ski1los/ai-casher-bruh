@@ -263,6 +263,27 @@ def fmt_amount(x: float) -> str:
 # ---------------------------------------------------------------------------
 
 
+SLIP_WARN_PCT = 0.3     # 🛫 проскальзывание больше 0,3% — предупреждаем (промт Quant Core: порог чистой прибыли)
+DEPTH_SHARE_WARN = 0.05  # сделка больше 5% объёма лучших 3 уровней стакана — заметно сдвинет цену
+
+
+def friction_warnings(levels: list, usd: float, avg_price: float, quote: str = "USDT") -> list[str]:
+    """Трение стакана: проскальзывание от лучшей цены и доля сделки в лучших 3 уровнях (v66)."""
+    try:
+        best = float(levels[0][0])
+        depth3 = sum(float(p) * float(q) for p, q, *_ in levels[:3])
+    except (IndexError, TypeError, ValueError):
+        return []
+    out = []
+    slip = abs(avg_price / best - 1) * 100 if best > 0 else 0.0
+    if slip >= SLIP_WARN_PCT:
+        out.append(f"проскальзывание ≈{slip:.2f}% от лучшей цены — съест часть прибыли")
+    if depth3 > 0 and usd > DEPTH_SHARE_WARN * depth3:
+        out.append(f"сделка — {usd / depth3:.0%} объёма лучших 3 уровней стакана (≈{depth3:,.0f} {quote}): "
+                   "тонкий рынок, лучше меньше или лимитным ордером")
+    return out
+
+
 @dataclass
 class OrderPlan:
     """Предпросмотр ордера: что будет, если нажать «Подтвердить»."""
@@ -871,6 +892,7 @@ class Trader:
             if spent < cost * 0.999:
                 warnings.append(f"в стакане хватает только на {spent:.2f} {quote}")
             price = spent / (coins / (1 - fee))
+            warnings += friction_warnings(book.get("asks") or [], cost, price, quote)
             if cost < min_cost or coins < min_amount:
                 raise TradeError(f"меньше минимального ордера биржи (мин. ≈{max(min_cost, min_amount * price):.2f} {quote})")
             plan = OrderPlan(name, symbol, "buy", "market", cost, quote, coins, coin, price, fee, cost, source=source, warnings=warnings)
@@ -884,6 +906,7 @@ class Trader:
             if left > 0:
                 warnings.append(f"в стакане не хватает покупателей на {fmt_amount(left)} {coin}")
             price = received / ((amount - left) * (1 - fee))
+            warnings += friction_warnings(book.get("bids") or [], amount * price, price, quote)
             if amount < min_amount or amount * price < min_cost:
                 raise TradeError(f"меньше минимального ордера биржи (мин. ≈{max(min_cost, min_amount * price):.2f} {quote})")
             self._check_limits(received, False, source)

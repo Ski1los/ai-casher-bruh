@@ -845,7 +845,18 @@ class ArbitrageBot:
             "extras": self._extras_context(),
             "earning_opportunities_now": for_ai(self.opps_last),
             "profit_center": self._profit_context(),
+            "preflight": self._preflight_context(),  # 🛫 v66: проверки, посчитанные кодом (Quant Core)
         }
+
+    def _preflight_context(self) -> dict:
+        try:
+            from .preflight import check
+            pf = check(self)
+            return {"status": pf["status"], "label": pf["label"], "mode": pf["mode"],
+                    "checks": [f"{c['name']}={c['status']}: {c['why']}" for c in pf["checks"]]}
+        except Exception as e:  # отчёт для ИИ не должен падать из-за одной части
+            log.warning("Предполётная проверка для ИИ: %s", e)
+            return {}
 
     def _extras_context(self) -> dict:
         """Кошелёк Phantom (только просмотр), ценовые алерты и состояние ключей (без секретов)."""
@@ -1658,6 +1669,8 @@ class ArbitrageBot:
         sniper.register(self)
         traffic.register(self)
         failover.register(self)
+        from . import preflight
+        preflight.register(self)
         demo_report.register(self)
 
         # --- обычный текст = вопрос ИИ (регистрируется последним) ----------------
@@ -2156,6 +2169,7 @@ class ArbitrageBot:
                     BotCommand(command="mc", description="🔍 Проверить мемкоин: адрес, ссылка или $ТИКЕР"),
                     BotCommand(command="traffic", description="📶 Трафик: сколько из бюджета потрачено"),
                     BotCommand(command="host", description="🖥 Где работает бот, переключить хостинг"),
+                    BotCommand(command="preflight", description="🛫 Можно ли сейчас торговать: щит, рынок, ключи"),
                     BotCommand(command="why", description="🔍 Автоторговля: почему нет сделок"),
                     BotCommand(command="dex", description="🦎 Мемкоин: поиск и проверка"),
                     BotCommand(command="hot", description="🔥 Тренды Solana (DexScreener)"),
